@@ -1,0 +1,65 @@
+name: agent-development
+
+services:
+  commander:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CODEX_VERSION: "0.161.0"
+        DESKTOP_COMMANDER_VERSION: "0.3.4"
+
+    image: agent-dev-commander:0.1.0
+    container_name: agent-dev-commander
+    hostname: agent-dev-commander
+
+    init: true
+    restart: "no"
+
+    working_dir: /workspace
+
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      REPO_URL: https://github.com/builacviet/agent-workflow.git
+      REPO_BRANCH: main
+      REPO_DIR: /workspace/agent-workflow
+
+    env_file:
+      - ./credentials/github/github.env
+      - ./credentials/notion/notion.env
+
+    volumes:
+      - workspace:/workspace
+      - codex-state:/home/node/.codex
+      - type: bind
+        source: D:/WORK/Project/Codex-Skills/github-coder
+        target: /home/node/.codex/skills/github-coder
+        read_only: true
+        bind:
+          create_host_path: false
+
+      - type: bind
+        source: D:/WORK/Project/Codex-Skills/notion-agent
+        target: /home/node/.codex/skills/notion-agent
+        read_only: true
+        bind:
+          create_host_path: false
+
+      - ./credentials/github/github-app.pem:/run/secrets/github-app.pem:ro
+    
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./security/seccomp-codex.json
+
+    cap_drop:
+      - ALL
+
+    privileged: false
+    stdin_open: true
+    tty: true
+
+volumes:
+  workspace:
+    name: agent-dev-workspace
+  codex-state:
+    name: agent-dev-codex-state

@@ -1,0 +1,32 @@
+# Credentials
+credentials/
+secrets/
+.secret/
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.p12
+*.pfx
+auth.json
+
+# Runtime state
+.codex/
+.desktop-commander/
+workspace/
+logs/
+*.log
+
+# Python
+__pycache__/
+.pytest_cache/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
