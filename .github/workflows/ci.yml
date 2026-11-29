@@ -1,0 +1,57 @@
+name: Commander CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Commander checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate shell and security JSON
+        run: |
+          set -euo pipefail
+          echo "Tested SHA: $(git rev-parse HEAD)"
+          bash -n entrypoint.sh
+          python3 -m json.tool security/seccomp-default.json >/dev/null
+          python3 -m json.tool security/seccomp-codex.json >/dev/null
+      - name: Render Compose with synthetic configuration
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          cp compose.yaml Dockerfile entrypoint.sh "$scratch/"
+          cp -r security "$scratch/"
+          mkdir -p "$scratch/credentials/github" "$scratch/credentials/notion"
+          printf '# CI dummy, no credentials\n' > "$scratch/credentials/github/github.env"
+          printf '# CI dummy, no credentials\n' > "$scratch/credentials/notion/notion.env"
+          docker compose -f "$scratch/compose.yaml" config --quiet
+  image-smoke:
+    name: Commander image smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build without credentials
+        run: |
+          set -euo pipefail
+          echo "Tested SHA: $(git rev-parse HEAD)"
+          docker build -t commander-ci:local .
+      - name: Verify installed tools as nonroot without networking
+        run: |
+          docker run --rm --network none --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --entrypoint /bin/bash commander-ci:local -lc \
+            'set -euo pipefail; test "$(id -u)" != 0; test -w /workspace; test -x /usr/local/bin/entrypoint.sh; node --version; python3 --version; git --version; codex --version; command -v desktop-commander'
