@@ -5,6 +5,7 @@
 ## 1. Preflight
 
 - Read the approved Notion task and relevant repository instructions. Confirm task ID, scope, publication grant, approved model/effort, device, repository, exact fetched `origin/main` SHA, dedicated branch/worktree and current Git state. Do not change the shared main checkout.
+- Use the configured GitHub Coder skill's supported dedicated task checkout convention: `/workspace/<repository>/.worktrees/<task>` on a `codex/*` branch. For `agent-dev-commander`, use `/workspace/agent-dev-commander/.worktrees/<task>`. Keep logs outside that checkout. Verify the actual resolved path, repository, branch and publication prerequisites against the installed skill before dispatch; a verified identity does not establish Git metadata write access. Use read-only checks, not a trial commit or push. If prerequisites do not match, stop and resolve the approved assignment before implementation. Never rename or relocate an active checkout or weaken the skill's checks. For an existing blocked task, reconcile its stopped session and preserve its diff, index and logs; any worktree relocation requires an approved assignment amendment and revalidation.
 - Reconcile existing process/session, branch, worktree, and PR before starting; never run two sessions for the same task concurrently.
 - Keep a dedicated task log directory outside the worktree with restricted permissions. Save the approved prompt, events, stderr, final result and exit status; do not expose credentials or unfiltered logs.
 
