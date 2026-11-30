@@ -56,4 +56,4 @@ jobs:
           docker run --rm --network none --cap-drop ALL \
             --security-opt no-new-privileges:true \
             --entrypoint /bin/bash commander-ci:local -lc \
-            'set -euo pipefail; test "$(id -u)" != 0; test -w /workspace; test -x /usr/local/bin/entrypoint.sh; node --version; python3 --version; git --version; codex --version; command -v desktop-commander'
+            'set -euo pipefail; test "$(id -u)" != 0; test -w /workspace; test -x /usr/local/bin/entrypoint.sh; node --version; python3 --version; test "$(command -v python)" = /opt/commander-venv/bin/python; test ! -w /opt/commander-venv; python -m pytest --version; python -m ruff --version; git --version; codex --version; command -v desktop-commander'

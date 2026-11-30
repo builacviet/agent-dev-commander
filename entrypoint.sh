@@ -36,6 +36,8 @@ echo "[INFO] HEAD: $(git rev-parse HEAD)"
 echo "[INFO] Tool versions:"
 node --version
 python3 --version
+python -m pytest --version
+python -m ruff --version
 git --version
 codex --version
 

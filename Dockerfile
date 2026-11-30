@@ -29,6 +29,17 @@ RUN apt-get update \
         python-is-python3 \
     && rm -rf /var/lib/apt/lists/*
 
+# Provision shared development checks at build time, not during Coder tasks.
+RUN python3 -m venv /opt/commander-venv \
+    && /opt/commander-venv/bin/python -m pip install --no-cache-dir \
+        "pytest==9.2.0" \
+        "ruff==0.17.0" \
+    && /opt/commander-venv/bin/python -m pip check \
+    && printf '%s\n' 'export PATH="/opt/commander-venv/bin:$PATH"' \
+        > /etc/profile.d/commander-venv.sh
+
+ENV PATH="/opt/commander-venv/bin:${PATH}"
+
 RUN npm install -g \
     @openai/codex@${CODEX_VERSION} \
     @wonderwhy-er/desktop-commander@${DESKTOP_COMMANDER_VERSION}
