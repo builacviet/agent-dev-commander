@@ -11,13 +11,15 @@
 
 ## 2. Launch and resume
 
-Remote may keep stdin open even when a prompt is supplied as an argument. **Always redirect stdin from `/dev/null`** for noninteractive `codex exec` and `codex exec resume`. Set `run_dir` to the existing approved task log directory and run from the verified task worktree. Example uses the Terra/Medium profile only as an example; use the approved model, reasoning and sandbox settings for the actual task.
+Remote may keep stdin open even when a prompt is supplied as an argument. **Always redirect stdin from `/dev/null`** for noninteractive `codex exec` and `codex exec resume`. Set `run_dir` to the existing approved task log directory and run from the verified task worktree. The following examples use Terra/Medium only for illustration. Use the task's approved model, effort, sandbox and network settings. For an Owner-authorized Auto-review invocation, pass both native reviewer options at launch; a prompt alone cannot set them.
 
 ```bash
 codex exec -m gpt-6.1-terra \
   -c 'model_reasoning_effort="medium"' \
   -c 'sandbox_mode="workspace-write"' \
   -c 'sandbox_workspace_write.network_access=true' \
+  -c 'approval_policy="on-request"' \
+  -c 'approvals_reviewer="auto_review"' \
   --json -o "$run_dir/final.txt" \
   "$(cat "$run_dir/assignment.txt")" \
   </dev/null >"$run_dir/events.jsonl" 2>"$run_dir/stderr.log"
@@ -25,13 +27,32 @@ rc=$?
 printf '%s\n' "$rc" >"$run_dir/exit-code"
 ```
 
-Capture the exit status even on failure (do not let `set -e` skip the capture). On resume, use `codex exec resume` with the verified existing session ID and approved follow-up prompt, identical applicable policy, closed stdin, and separate numbered event/stderr/final/exit files. Verify the prior turn stopped before resuming. Never broaden sandbox or credential permissions to fix launch issues.
+Capture the exit status even on failure (do not let `set -e` skip the capture). For example, wrap the command in an `if ...; then rc=0; else rc=$?; fi` when errexit is active. On resume, verify that the prior turn stopped, set `session_id` to its verified ID and `run_dir` to a new per-resume log directory containing the approved follow-up assignment. Preserve previous logs.
+
+```bash
+if codex exec -m gpt-6.1-terra \
+  -c 'model_reasoning_effort="medium"' \
+  -c 'sandbox_mode="workspace-write"' \
+  -c 'sandbox_workspace_write.network_access=true' \
+  -c 'approval_policy="on-request"' \
+  -c 'approvals_reviewer="auto_review"' \
+  --json -o "$run_dir/final.txt" \
+  resume "$session_id" "$(cat "$run_dir/assignment.txt")" \
+  </dev/null >"$run_dir/events.jsonl" 2>"$run_dir/stderr.log"; then
+  rc=0
+else
+  rc=$?
+fi
+printf '%s\n' "$rc" >"$run_dir/exit-code"
+```
+
+Use the same applicable task-approved settings on resume. Network access in these examples is the previously verified approved setting, not a new network grant. Never broaden sandbox or credential permissions to fix launch issues.
 
 ## 3. Native approval and the verified publication route
 
 Codex CLI 0.161.0 was exercised with the official Auto-review (Approve for me) reviewer during the Owner-approved resume of R2-CLEAN-07C3C6D. The existing GitHub Coder Skill performed identity, commit, normal push and one Draft PR; local tests and both hosted CI events passed. [Evidence: Agent Workflow PR #193](https://github.com/builacviet/agent-workflow/pull/193). This is evidence of one successful DEVELOPMENT run, not a general grant or production isolation proof. Commander PR #7 was closed unmerged; no replacement publisher is required for this route.
 
-Use the approved native reviewer mode for the particular invocation; preserve the existing sandbox, rules and task scope. Reconcile previous failed or ambiguous effects before resuming. Respect actual reviewer denials; stop rather than switching identities, expanding permissions or retrying a denied operation. Do not confuse Codex execution approval with independent GitHub technical review or Owner merge approval. The approved launch/resume settings and actual outcome belong in task evidence. This document records the verified route; it does not change default configuration or authorize future requests.
+For a task whose approved execution record explicitly permits native Auto-review, use `approval_policy="on-request"` and `approvals_reviewer="auto_review"` as the preferred per-invocation reviewer settings for both launch and resume. Otherwise retain the authorized reviewer mode; stop if the necessary mode is unavailable or not approved. Preserve the existing sandbox, rules and task scope. In the assignment, tell Coder to request required native approvals, respect the reviewer decision and report a blocker on denial. Do not put reviewer configuration instructions solely in the Coder prompt. Reconcile previous failed or ambiguous effects before resuming. Respect actual reviewer denials; stop rather than switching identities, expanding permissions or retrying a denied operation. Do not confuse Codex execution approval with independent GitHub technical review or Owner merge approval. The approved launch/resume settings and actual outcome belong in task evidence. This document records the verified route; it does not change default configuration or authorize future requests.
 
 For tests using synthetic secret files, check that the disposable pytest temporary directory has no Git root ancestor. If the sandbox prevents the required test setup, use only the approved native permission mechanism or report a blocker; never change the secret guard to make tests pass.
 
