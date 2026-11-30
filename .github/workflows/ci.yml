@@ -26,6 +26,8 @@ jobs:
           python3 -m json.tool security/seccomp-default.json >/dev/null
           python3 -m json.tool security/seccomp-codex.json >/dev/null
       - name: Render Compose with synthetic configuration
+        env:
+          CODEX_SKILLS_DIR: /tmp/ci-codex-skills
         run: |
           set -euo pipefail
           scratch=$(mktemp -d)
