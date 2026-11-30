@@ -27,16 +27,24 @@ printf '%s\n' "$rc" >"$run_dir/exit-code"
 
 Capture the exit status even on failure (do not let `set -e` skip the capture). On resume, use `codex exec resume` with the verified existing session ID and approved follow-up prompt, identical applicable policy, closed stdin, and separate numbered event/stderr/final/exit files. Verify the prior turn stopped before resuming. Never broaden sandbox or credential permissions to fix launch issues.
 
-## 3. Verify actual startup
+## 3. Native approval and the verified publication route
+
+Codex CLI 0.161.0 was exercised with the official Auto-review (Approve for me) reviewer during the Owner-approved resume of R2-CLEAN-07C3C6D. The existing GitHub Coder Skill performed identity, commit, normal push and one Draft PR; local tests and both hosted CI events passed. [Evidence: Agent Workflow PR #193](https://github.com/builacviet/agent-workflow/pull/193). This is evidence of one successful DEVELOPMENT run, not a general grant or production isolation proof. Commander PR #7 was closed unmerged; no replacement publisher is required for this route.
+
+Use the approved native reviewer mode for the particular invocation; preserve the existing sandbox, rules and task scope. Reconcile previous failed or ambiguous effects before resuming. Respect actual reviewer denials; stop rather than switching identities, expanding permissions or retrying a denied operation. Do not confuse Codex execution approval with independent GitHub technical review or Owner merge approval. The approved launch/resume settings and actual outcome belong in task evidence. This document records the verified route; it does not change default configuration or authorize future requests.
+
+For tests using synthetic secret files, check that the disposable pytest temporary directory has no Git root ancestor. If the sandbox prevents the required test setup, use only the approved native permission mechanism or report a blocker; never change the secret guard to make tests pass.
+
+## 4. Verify actual startup
 
 - Process creation or a live PID alone means `STARTING / NOT VERIFIED`, not `RUNNING`.
 - Inspect JSON events for `thread.started` with its `thread_id`, `turn.started`, and evidence of actual execution/progress. Check liveness and sanitized initialization errors. For a resumed turn, verify the existing session identity. Record task, session ID, worktree, launch time and log location before declaring `RUNNING`.
 - If stderr says `Reading additional input from stdin...` and events remain empty, check the exact process and cwd, whether a thread exists, and Git status. If no thread exists and the worktree is unchanged, stop only that stuck task process, preserve old logs, and relaunch once with stdin closed. If a thread exists, reconcile and resume it after the previous turn stops. Ambiguous or repeated failures require a blocker report, not blind retries or a container restart.
 
-## 4. Reconcile status and handoff
+## 5. Reconcile status and handoff
 
 On a status check, inspect the same session/event log, process and exit code, Git status/diff, final response, and PR/CI when applicable. Distinguish `STARTING`, `RUNNING`, `BLOCKED`, `PR_OPENED / CI_PENDING`, and `READY_FOR_TL_REVIEW` by actual evidence. A zero exit code alone does not prove implementation, tests, or publication. Resume the same session after authorized blocker resolution; preserve prior evidence. A Notion MCP OAuth warning is not proof that the separate Coder skill credentials failed; verify the dedicated actor separately without exposing secrets. Do not imply chat is monitoring in the background.
 
-Required Coder handoff, exact push and PR merge-ref CI, independent TL review and Owner-only merge remain unchanged. No new grants, runtime stages or automatic dispatch are introduced by this runbook.
+Required Coder handoff, exact push and PR merge-ref CI, independent TL review and Owner-only merge remain unchanged. No new grants, runtime stages or automatic dispatch are introduced by this runbook. Record reviewer mode, actual approval outcome, and whether manual intervention was required.
 
 Incident: R2-CLEAN-07C3C6C, 2026-11-30 — initial process waited on stdin with no thread or source edits; closing stdin yielded actual startup events. [Task record](https://app.notion.com/p/422f92014abd81318ee8d69aa642a5b2).

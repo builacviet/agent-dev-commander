@@ -2,7 +2,7 @@
 
 ## Current baseline
 
-Python 3.11+; Node 22 image for Codex CLI and Desktop Commander. Existing container initializes a Git checkout only when absent and preserves it across restarts. This repository is DEVELOPMENT infrastructure, not the product runtime. Do not add product database, QC, runtime agents or a scheduler LLM.
+Python 3.11+; Node 22 image for Codex CLI and Desktop Commander. Existing container initializes a Git checkout only when absent and preserves it across restarts. Merged PR #6 provisions pytest 9.2.0 and Ruff 0.17.0 in `/opt/commander-venv`; redeploy existing containers to obtain them. The operator-driven Remote/Codex route has verified real non-interactive publication using the existing Coder Skill and native Auto-review in an approved invocation (Agent Workflow PR #193). This repository is DEVELOPMENT infrastructure, not the product runtime. Do not add product database, QC, runtime agents or a scheduler LLM.
 
 ## Structure and responsibilities
 
@@ -18,4 +18,4 @@ Keep Coder, verification and publication trust boundaries explicit. Credentials 
 
 ## Verification
 
-Use deterministic unit tests with fake ports/processes and disposable fixtures. Cover invalid input, authorization, stale SHA, concurrency/restart, duplicate effects and failures before publication. Once Python application code exists, configure Ruff lint/format, pytest and full offline gates before implementation publication; do not create vacuous Python checks today. Initial CI validates shell syntax, seccomp JSON, Compose rendering with synthetic config and credential-free image build/smoke. Do not run the normal entrypoint or connect real services in CI. Run on push and PR merge ref, record tested SHA and actual job conclusions. Changing a gate requires explicit protected-scope approval and cannot itself establish independent review. Document skipped/unavailable tests honestly. Owner alone merges.
+Use deterministic unit tests with fake ports/processes and disposable fixtures. Cover invalid input, authorization, stale SHA, concurrency/restart, duplicate effects and failures before publication. Once Python application code exists, configure Ruff lint/format, pytest and full offline gates before implementation publication; do not create vacuous Python checks today. Current CI validates shell syntax, seccomp JSON, Compose rendering with synthetic config and credential-free image build/smoke, including installed tool versions. Provisioning pytest/Ruff in the image does not yet establish hosted Python source quality gates for this repository. Do not run the normal entrypoint or connect real services in CI. Run on push and PR merge ref, record tested SHA and actual job conclusions. Changing a gate requires explicit protected-scope approval and cannot itself establish independent review. Document skipped/unavailable tests honestly. Owner alone merges.
