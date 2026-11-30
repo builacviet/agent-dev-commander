@@ -13,6 +13,8 @@ services:
     container_name: agent-dev-commander
     hostname: agent-dev-commander
 
+    command: ["desktop-commander", "remote"]
+
     init: true
     restart: "no"
 
@@ -31,15 +33,16 @@ services:
     volumes:
       - workspace:/workspace
       - codex-state:/home/node/.codex
+      - commander-state:/home/node/.desktop-commander-device
       - type: bind
-        source: D:/WORK/Project/Codex-Skills/github-coder
+        source: "${CODEX_SKILLS_DIR:?Set CODEX_SKILLS_DIR}/github-coder"
         target: /home/node/.codex/skills/github-coder
         read_only: true
         bind:
           create_host_path: false
 
       - type: bind
-        source: D:/WORK/Project/Codex-Skills/notion-agent
+        source: "${CODEX_SKILLS_DIR:?Set CODEX_SKILLS_DIR}/notion-agent"
         target: /home/node/.codex/skills/notion-agent
         read_only: true
         bind:
@@ -63,3 +66,5 @@ volumes:
     name: agent-dev-workspace
   codex-state:
     name: agent-dev-codex-state
+  commander-state:
+    name: agent-dev-commander-state
