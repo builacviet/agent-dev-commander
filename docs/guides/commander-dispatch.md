@@ -1,0 +1,41 @@
+# Commander Remote → Codex CLI dispatch runbook
+
+**Route:** `COMMANDER_REMOTE` only. **Audience:** Tech Lead operating manual DEVELOPMENT through Desktop Commander Remote. This is not the Agent Workflow product's Controller/Worker dispatch, Owner-pasted Codex Desktop prompts, or another direct handoff. Common task authorization, Coder verification, TL review and Owner-only merge still apply; see the [Tech Lead SOP](https://github.com/builacviet/agent-workflow/blob/main/docs/guides/techlead-operating-procedure.md).
+
+## 1. Preflight
+
+- Read the approved Notion task and relevant repository instructions. Confirm task ID, scope, publication grant, approved model/effort, device, repository, exact fetched `origin/main` SHA, dedicated branch/worktree and current Git state. Do not change the shared main checkout.
+- Reconcile existing process/session, branch, worktree, and PR before starting; never run two sessions for the same task concurrently.
+- Keep a dedicated task log directory outside the worktree with restricted permissions. Save the approved prompt, events, stderr, final result and exit status; do not expose credentials or unfiltered logs.
+
+## 2. Launch and resume
+
+Remote may keep stdin open even when a prompt is supplied as an argument. **Always redirect stdin from `/dev/null`** for noninteractive `codex exec` and `codex exec resume`. Set `run_dir` to the existing approved task log directory and run from the verified task worktree. Example uses the Terra/Medium profile only as an example; use the approved model, reasoning and sandbox settings for the actual task.
+
+```bash
+codex exec -m gpt-6.1-terra \
+  -c 'model_reasoning_effort="medium"' \
+  -c 'sandbox_mode="workspace-write"' \
+  -c 'sandbox_workspace_write.network_access=true' \
+  --json -o "$run_dir/final.txt" \
+  "$(cat "$run_dir/assignment.txt")" \
+  </dev/null >"$run_dir/events.jsonl" 2>"$run_dir/stderr.log"
+rc=$?
+printf '%s\n' "$rc" >"$run_dir/exit-code"
+```
+
+Capture the exit status even on failure (do not let `set -e` skip the capture). On resume, use `codex exec resume` with the verified existing session ID and approved follow-up prompt, identical applicable policy, closed stdin, and separate numbered event/stderr/final/exit files. Verify the prior turn stopped before resuming. Never broaden sandbox or credential permissions to fix launch issues.
+
+## 3. Verify actual startup
+
+- Process creation or a live PID alone means `STARTING / NOT VERIFIED`, not `RUNNING`.
+- Inspect JSON events for `thread.started` with its `thread_id`, `turn.started`, and evidence of actual execution/progress. Check liveness and sanitized initialization errors. For a resumed turn, verify the existing session identity. Record task, session ID, worktree, launch time and log location before declaring `RUNNING`.
+- If stderr says `Reading additional input from stdin...` and events remain empty, check the exact process and cwd, whether a thread exists, and Git status. If no thread exists and the worktree is unchanged, stop only that stuck task process, preserve old logs, and relaunch once with stdin closed. If a thread exists, reconcile and resume it after the previous turn stops. Ambiguous or repeated failures require a blocker report, not blind retries or a container restart.
+
+## 4. Reconcile status and handoff
+
+On a status check, inspect the same session/event log, process and exit code, Git status/diff, final response, and PR/CI when applicable. Distinguish `STARTING`, `RUNNING`, `BLOCKED`, `PR_OPENED / CI_PENDING`, and `READY_FOR_TL_REVIEW` by actual evidence. A zero exit code alone does not prove implementation, tests, or publication. Resume the same session after authorized blocker resolution; preserve prior evidence. A Notion MCP OAuth warning is not proof that the separate Coder skill credentials failed; verify the dedicated actor separately without exposing secrets. Do not imply chat is monitoring in the background.
+
+Required Coder handoff, exact push and PR merge-ref CI, independent TL review and Owner-only merge remain unchanged. No new grants, runtime stages or automatic dispatch are introduced by this runbook.
+
+Incident: R2-CLEAN-07C3C6C, 2026-11-30 — initial process waited on stdin with no thread or source edits; closing stdin yielded actual startup events. [Task record](https://app.notion.com/p/422f92014abd81318ee8d69aa642a5b2).
