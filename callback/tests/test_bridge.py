@@ -36,7 +36,7 @@ def request(
 ) -> tuple[int, dict[str, str], bytes]:
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     connection.putrequest(method, "/v1/events", skip_host=True)
-    connection.putheader("Host", "127.0.0.1:8765")
+    connection.putheader("Host", headers.pop("Host", "127.0.0.1:8765"))
     for name, value in headers.items():
         connection.putheader(name.replace("_", "-"), value)
     connection.endheaders()
@@ -81,3 +81,56 @@ def test_rejects_bad_token_wrong_origin_and_non_get(
             == 403
         )
         assert request(port, "POST", **extension_headers())[0] == 405
+
+
+def test_originless_extension_get_still_requires_valid_token_and_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CALLBACK_TOKEN", TOKEN)
+    with running_server() as port:
+        status, headers, body = request(
+            port, Authorization=f"Bearer {TOKEN}", Sec_Fetch_Site="none"
+        )
+        assert status == 200
+        assert json.loads(body)["events"][0]["status"] == "BLOCKED"
+        assert (
+            headers["Access-Control-Allow-Origin"]
+            == f"chrome-extension://{EXTENSION_ID}"
+        )
+        assert request(port)[0] == 401
+        assert request(port, Authorization=f"Bearer {'x' * 43}")[0] == 401
+        assert request(port, Authorization="Bearer café")[0] == 401
+        assert (
+            request(port, Host="localhost:8765", Authorization=f"Bearer {TOKEN}")[0]
+            == 403
+        )
+        for origin in (
+            "null",
+            "",
+            "https://chatgpt.com",
+            "chrome-extension://" + "b" * 32,
+        ):
+            assert (
+                request(port, Origin=origin, Authorization=f"Bearer {TOKEN}")[0] == 403
+            )
+
+
+def test_preflight_requires_exact_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CALLBACK_TOKEN", TOKEN)
+    headers = {
+        "Access_Control_Request_Method": "GET",
+        "Access_Control_Request_Headers": "authorization",
+    }
+    with running_server() as port:
+        assert request(port, "OPTIONS", **headers)[0] == 403
+        assert (
+            request(
+                port, "OPTIONS", Origin=f"chrome-extension://{EXTENSION_ID}", **headers
+            )[0]
+            == 204
+        )
+        assert (
+            request(port, "OPTIONS", Origin="https://chatgpt.com", **headers)[0] == 403
+        )
