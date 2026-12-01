@@ -1,0 +1,385 @@
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "codex_dispatch.py"
+
+
+def call(*argv, cwd=None, env=None):
+    return subprocess.run(
+        argv, cwd=cwd, env=env, text=True, capture_output=True, check=False
+    )
+
+
+@pytest.fixture
+def setup(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (
+        ("init",),
+        ("config", "user.name", "Test"),
+        ("config", "user.email", "test@example.invalid"),
+        ("remote", "add", "origin", "https://github.com/test/repo.git"),
+    ):
+        assert call("git", *args, cwd=repo).returncode == 0
+    (repo / "file").write_text("base")
+    assert call("git", "add", "file", cwd=repo).returncode == 0
+    assert call("git", "commit", "-m", "base", cwd=repo).returncode == 0
+    base = call("git", "rev-parse", "HEAD", cwd=repo).stdout.strip()
+    work = tmp_path / "work"
+    assert (
+        call(
+            "git", "worktree", "add", "-b", "codex/task", str(work), cwd=repo
+        ).returncode
+        == 0
+    )
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "codex"
+    fake.write_text("""#!/usr/bin/env python3
+import json, os, sys, time
+if sys.argv[1:] == ["--version"]:
+ print("codex-cli 0.161.0"); sys.exit()
+with open(os.environ["CAPTURE"], "a") as f:
+ f.write(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read()}) + "\\n")
+print(json.dumps({"type":"thread.started", "thread_id":"11111111-1111-1111-1111-111111111111"}), flush=True)
+print(json.dumps({"type":"turn.started"}), flush=True)
+print(json.dumps({"type":"item.started"}), flush=True)
+if os.environ.get("DELAY"): time.sleep(2)
+print(json.dumps({"type":"turn.completed", "usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}), flush=True)
+sys.exit(int(os.environ.get("RC", "0")))
+""")
+    fake.chmod(0o755)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "CAPTURE": str(tmp_path / "capture"),
+    }
+    prompt = tmp_path / "prompt"
+    prompt.write_text("Do the approved task")
+    auth = tmp_path / "auth.json"
+    record = {
+        "task": "TASK-1",
+        "repository": "test/repo",
+        "base": base,
+        "branch": "codex/task",
+        "worktree": str(work),
+        "model": "example-model",
+        "effort": "medium",
+        "network": "false",
+        "reviewer": "auto_review",
+        "operation": "start",
+        "prompt_sha256": hashlib.sha256(prompt.read_bytes()).hexdigest(),
+        "approved": True,
+    }
+    auth.write_text(json.dumps(record))
+    opts = [
+        "--task",
+        "TASK-1",
+        "--repository",
+        "test/repo",
+        "--base",
+        base,
+        "--branch",
+        "codex/task",
+        "--worktree",
+        str(work),
+        "--model",
+        "example-model",
+        "--effort",
+        "medium",
+        "--network",
+        "false",
+        "--prompt",
+        str(prompt),
+        "--authorization",
+        str(auth),
+    ]
+    return {
+        "env": env,
+        "opts": opts,
+        "record": record,
+        "auth": auth,
+        "home": home,
+        "work": work,
+        "tmp": tmp_path,
+    }
+
+
+def dispatch(fixture, *args):
+    return call(sys.executable, str(SCRIPT), *args, env=fixture["env"])
+
+
+def test_start_resume_argv_logs_and_status(setup):
+    r = dispatch(setup, "start", *setup["opts"])
+    assert r.returncode == 0, r.stderr
+    capture = [
+        json.loads(line) for line in (setup["tmp"] / "capture").read_text().splitlines()
+    ]
+    argv = capture[0]["args"]
+    assert argv[:14] == [
+        "exec",
+        "-m",
+        "example-model",
+        "-c",
+        'model_reasoning_effort="medium"',
+        "-c",
+        'sandbox_mode="workspace-write"',
+        "-c",
+        "sandbox_workspace_write.network_access=false",
+        "-c",
+        'approval_policy="on-request"',
+        "-c",
+        'approvals_reviewer="auto_review"',
+        "--json",
+    ]
+    assert argv[-1] == "Do the approved task" and capture[0]["stdin"] == ""
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 1
+    record = {
+        **setup["record"],
+        "operation": "resume",
+        "session": "11111111-1111-1111-1111-111111111111",
+    }
+    setup["auth"].write_text(json.dumps(record))
+    r = dispatch(
+        setup,
+        "resume",
+        *setup["opts"],
+        "--session",
+        "11111111-1111-1111-1111-111111111111",
+    )
+    assert r.returncode == 0, r.stderr
+    capture = [
+        json.loads(line) for line in (setup["tmp"] / "capture").read_text().splitlines()
+    ]
+    assert capture[1]["args"][-3:] == [
+        "resume",
+        "11111111-1111-1111-1111-111111111111",
+        "Do the approved task",
+    ]
+    status = json.loads(dispatch(setup, "status", "--task", "TASK-1").stdout)
+    assert status["state"] == "STOPPED_RECONCILE"
+    assert status["usage"]["total"]["input_tokens"] is None
+    assert status["usage"]["ambiguous_duplicate_records"]
+    root = setup["home"] / ".local/state/commander-dispatch/TASK-1"
+    assert (root / "run-000001/prompt.txt").read_text() == "Do the approved task"
+    assert (root / "run-000002/events.jsonl").exists()
+    assert root.stat().st_mode & 0o077 == 0
+
+
+def test_authority_and_required_arguments_fail_closed(setup):
+    setup["record"]["network"] = "true"
+    setup["auth"].write_text(json.dumps(setup["record"]))
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 1
+    assert not (setup["tmp"] / "capture").exists()
+    assert dispatch(setup, "start", "--task", "TASK-1").returncode == 2
+
+
+def test_failure_and_malformed_state_refuse_resume(setup):
+    setup["env"]["RC"] = "2"
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 1
+    root = setup["home"] / ".local/state/commander-dispatch/TASK-1/run-000001"
+    assert json.loads((root / "outcome.json").read_text())["exit_code"] == 2
+    with (root / "events.jsonl").open("a") as stream:
+        stream.write('{"type":')
+    status = json.loads(dispatch(setup, "status", "--task", "TASK-1").stdout)
+    assert status["state"] == "AMBIGUOUS_RECONCILE"
+    setup["auth"].write_text(
+        json.dumps(
+            {
+                **setup["record"],
+                "operation": "resume",
+                "session": "11111111-1111-1111-1111-111111111111",
+            }
+        )
+    )
+    assert (
+        dispatch(
+            setup,
+            "resume",
+            *setup["opts"],
+            "--session",
+            "11111111-1111-1111-1111-111111111111",
+        ).returncode
+        == 1
+    )
+
+
+def test_concurrent_launch_refused_and_running_truthful(setup):
+    setup["env"]["DELAY"] = "1"
+    proc = subprocess.Popen(
+        [sys.executable, str(SCRIPT), "start", *setup["opts"]],
+        env=setup["env"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    import time
+
+    try:
+        for _ in range(100):
+            result = dispatch(setup, "status", "--task", "TASK-1")
+            if (
+                result.returncode == 0
+                and json.loads(result.stdout)["state"] == "RUNNING"
+            ):
+                break
+            time.sleep(0.02)
+        else:
+            pytest.fail("fake process did not reach verified RUNNING")
+        assert dispatch(setup, "start", *setup["opts"]).returncode == 1
+    finally:
+        proc.communicate(timeout=10)
+
+
+def test_mismatches_and_stale_state(setup):
+    wrong = list(setup["opts"])
+    wrong[wrong.index("--base") + 1] = "0" * 40
+    assert dispatch(setup, "start", *wrong).returncode == 1
+    wrong = list(setup["opts"])
+    wrong[wrong.index("--repository") + 1] = "other/repo"
+    assert dispatch(setup, "start", *wrong).returncode == 1
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 0
+    setup["auth"].write_text(
+        json.dumps(
+            {
+                **setup["record"],
+                "operation": "resume",
+                "session": "22222222-2222-2222-2222-222222222222",
+            }
+        )
+    )
+    assert (
+        dispatch(
+            setup,
+            "resume",
+            *setup["opts"],
+            "--session",
+            "22222222-2222-2222-2222-222222222222",
+        ).returncode
+        == 1
+    )
+    assert len((setup["tmp"] / "capture").read_text().splitlines()) == 1
+
+
+def test_state_in_git_tree_is_rejected_before_creation(setup):
+    setup["env"]["HOME"] = str(setup["work"])
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 1
+    assert not (setup["work"] / ".local").exists()
+
+
+def test_usage_weighted_missing_zero_unknown_and_incomplete():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("dispatch", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    meta = {"model": "m", "effort": "medium"}
+    runs = [
+        (
+            Path("run-1"),
+            {
+                "metadata": meta,
+                "malformed": False,
+                "events": [
+                    {
+                        "type": "turn.completed",
+                        "usage": {
+                            "input_tokens": 100,
+                            "cached_input_tokens": 50,
+                            "output_tokens": 20,
+                            "reasoning_output_tokens": 5,
+                            "extra": 1,
+                        },
+                    }
+                ],
+            },
+        ),
+        (
+            Path("run-2"),
+            {
+                "metadata": meta,
+                "malformed": False,
+                "events": [
+                    {
+                        "type": "turn.completed",
+                        "usage": {
+                            "input_tokens": 300,
+                            "cached_input_tokens": 30,
+                            "output_tokens": 10,
+                            "reasoning_output_tokens": 2,
+                        },
+                    }
+                ],
+            },
+        ),
+    ]
+    result = module.telemetry(runs)
+    assert result["total"]["input_tokens"] == 400
+    assert result["total"]["cache_hit_percent"] == 20
+    assert result["total"]["uncached_input_tokens"] == 320
+    assert result["total"]["output_tokens"] == 30
+    assert result["total"]["cache_write_input_tokens"] is None
+    assert result["turns"][0]["unknown_fields_present"]
+    zero = module.telemetry(
+        [
+            (
+                Path("run"),
+                {
+                    "metadata": meta,
+                    "malformed": False,
+                    "events": [
+                        {
+                            "type": "turn.completed",
+                            "usage": {"input_tokens": 0, "cached_input_tokens": 0},
+                        }
+                    ],
+                },
+            )
+        ]
+    )
+    assert zero["total"]["input_tokens"] == 0
+    assert zero["total"]["cache_hit_percent"] is None
+    failed = module.telemetry(
+        [
+            (
+                Path("run"),
+                {
+                    "metadata": meta,
+                    "malformed": False,
+                    "events": [{"type": "turn.failed"}],
+                },
+            )
+        ]
+    )
+    assert failed["turns"][0]["outcome"] == "turn.failed"
+    assert failed["total"]["input_tokens"] is None
+    incomplete = module.telemetry(
+        [*runs, (Path("run-3"), {"metadata": meta, "malformed": True, "events": []})]
+    )
+    assert incomplete["total"]["input_tokens"] is None
+    assert incomplete["incomplete_invocations"] == ["run-3"]
+
+
+def test_missing_outcome_is_ambiguous_and_never_resumed(setup):
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 0
+    run = setup["home"] / ".local/state/commander-dispatch/TASK-1/run-000001"
+    (run / "outcome.json").unlink()
+    status = json.loads(dispatch(setup, "status", "--task", "TASK-1").stdout)
+    assert status["state"] == "AMBIGUOUS_RECONCILE"
+    session = "11111111-1111-1111-1111-111111111111"
+    setup["auth"].write_text(
+        json.dumps({**setup["record"], "operation": "resume", "session": session})
+    )
+    assert (
+        dispatch(setup, "resume", *setup["opts"], "--session", session).returncode == 1
+    )
+    assert len((setup["tmp"] / "capture").read_text().splitlines()) == 1

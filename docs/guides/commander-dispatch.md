@@ -11,42 +11,27 @@
 
 ## 2. Launch and resume
 
-Remote may keep stdin open even when a prompt is supplied as an argument. **Always redirect stdin from `/dev/null`** for noninteractive `codex exec` and `codex exec resume`. Set `run_dir` to the existing approved task log directory and run from the verified task worktree. The following examples use Terra/Medium only for illustration. Use the task's approved model, effort, sandbox and network settings. For an Owner-authorized Auto-review invocation, pass both native reviewer options at launch; a prompt alone cannot set them.
+Use `scripts/codex_dispatch.py` as the invocation reference. It requires Python 3.11+, Linux, Git and Codex CLI 0.161.0. The operator must independently verify the approved task, identity, authorization and network setting before each invocation. An authorization record is evidence supplied by the operator; it is not a grant and the CLI cannot authenticate the record's author. Never use this tool to widen an approval or override a native reviewer denial.
+
+Prepare a private UTF-8 prompt and a private JSON authorization record outside every Git worktree. The record must contain `approved: true`, `operation` (`start` or `resume`), `task`, `repository` (`owner/name`), `base` (full SHA), `branch`, resolved `worktree`, `model`, `effort`, `network` (`"true"` or `"false"`), `reviewer` (`"auto_review"`), and `prompt_sha256` (lowercase SHA-256 of the exact prompt bytes). A resume record must also include the independently verified `session` UUID. Obtain a fresh TL authorization for each resume. Specify the approved model and reasoning effort each time; there are no defaults.
 
 ```bash
-codex exec -m gpt-6.1-terra \
-  -c 'model_reasoning_effort="medium"' \
-  -c 'sandbox_mode="workspace-write"' \
-  -c 'sandbox_workspace_write.network_access=true' \
-  -c 'approval_policy="on-request"' \
-  -c 'approvals_reviewer="auto_review"' \
-  --json -o "$run_dir/final.txt" \
-  "$(cat "$run_dir/assignment.txt")" \
-  </dev/null >"$run_dir/events.jsonl" 2>"$run_dir/stderr.log"
-rc=$?
-printf '%s\n' "$rc" >"$run_dir/exit-code"
+python scripts/codex_dispatch.py start \
+  --task "$task" --repository "$repository" --base "$base" \
+  --branch "$branch" --worktree "$worktree" --model "$model" \
+  --effort "$effort" --network "$network" --prompt "$prompt_file" \
+  --authorization "$authorization_file"
+python scripts/codex_dispatch.py status --task "$task"
+python scripts/codex_dispatch.py resume \
+  --task "$task" --repository "$repository" --base "$base" \
+  --branch "$branch" --worktree "$worktree" --model "$model" \
+  --effort "$effort" --network "$network" --prompt "$prompt_file" \
+  --authorization "$authorization_file" --session "$session_id"
 ```
 
-Capture the exit status even on failure (do not let `set -e` skip the capture). For example, wrap the command in an `if ...; then rc=0; else rc=$?; fi` when errexit is active. On resume, verify that the prior turn stopped, set `session_id` to its verified ID and `run_dir` to a new per-resume log directory containing the approved follow-up assignment. Preserve previous logs.
+The command waits for the child and closes its stdin. Check status separately while it runs. The fixed per-user registry is `~/.local/state/commander-dispatch`; it must be private, outside Git roots and worktrees, and on a local filesystem that supports `flock`. Do not change HOME between invocations or delete, move or edit state to bypass duplicate prevention. Each run retains the prompt, raw events, stderr, final message, invocation metadata, process identity and exit outcome. These files can contain sensitive data; restrict access and never copy raw contents into a handoff. Publication credentials remain subject to their existing trust boundaries.
 
-```bash
-if codex exec -m gpt-6.1-terra \
-  -c 'model_reasoning_effort="medium"' \
-  -c 'sandbox_mode="workspace-write"' \
-  -c 'sandbox_workspace_write.network_access=true' \
-  -c 'approval_policy="on-request"' \
-  -c 'approvals_reviewer="auto_review"' \
-  --json -o "$run_dir/final.txt" \
-  resume "$session_id" "$(cat "$run_dir/assignment.txt")" \
-  </dev/null >"$run_dir/events.jsonl" 2>"$run_dir/stderr.log"; then
-  rc=0
-else
-  rc=$?
-fi
-printf '%s\n' "$rc" >"$run_dir/exit-code"
-```
-
-Use the same applicable task-approved settings on resume. Network access in these examples is the previously verified approved setting, not a new network grant. Never broaden sandbox or credential permissions to fix launch issues.
+`RUNNING` requires the matching thread, turn start, progress and live child identity. A stopped process or zero exit is not proof of task completion, publication or CI. Missing, malformed or interrupted evidence is ambiguous: preserve it and request independent reconciliation; do not retry automatically. Status token totals come only from event usage records. Missing fields remain unknown, reasoning is not added to output, and identical event records make aggregate totals unknown because equal but distinct turns cannot be distinguished from replays without event identities. No quota or cost is inferred.
 
 ## 3. Native approval and the verified publication route
 
@@ -60,7 +45,7 @@ For tests using synthetic secret files, check that the disposable pytest tempora
 
 - Process creation or a live PID alone means `STARTING / NOT VERIFIED`, not `RUNNING`.
 - Inspect JSON events for `thread.started` with its `thread_id`, `turn.started`, and evidence of actual execution/progress. Check liveness and sanitized initialization errors. For a resumed turn, verify the existing session identity. Record task, session ID, worktree, launch time and log location before declaring `RUNNING`.
-- If stderr says `Reading additional input from stdin...` and events remain empty, check the exact process and cwd, whether a thread exists, and Git status. If no thread exists and the worktree is unchanged, stop only that stuck task process, preserve old logs, and relaunch once with stdin closed. If a thread exists, reconcile and resume it after the previous turn stops. Ambiguous or repeated failures require a blocker report, not blind retries or a container restart.
+- If startup evidence is missing or stderr indicates a stalled invocation, inspect the exact process, session, cwd and Git state. Preserve all evidence and seek independent reconciliation. Do not relaunch or resume automatically; ambiguous failures require a blocker report.
 
 ## 5. Reconcile status and handoff
 
