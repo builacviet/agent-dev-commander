@@ -7,13 +7,15 @@ from collections import deque
 from collections.abc import Mapping
 from typing import Any
 
-REPOSITORY = "builacviet/agent-dev-commander"
+REPOSITORIES = frozenset(
+    {"builacviet/agent-dev-commander", "builacviet/agent-workflow"}
+)
 STATUSES = frozenset({"READY_FOR_TL_REVIEW", "BLOCKED"})
 MAX_EVENTS = 32
 MAX_SEEN_IDS = 256
 
 _EVENT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
-_TASK_ID = re.compile(r"^[A-Z][A-Z0-9]{0,15}-[A-Z0-9]{1,16}$")
+_TASK_ID = re.compile(r"^[A-Z][A-Z0-9]{0,15}(?:-[A-Z0-9]{1,16}){1,4}$")
 _SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _REQUIRED_KEYS = frozenset(
@@ -40,15 +42,20 @@ def validate_event(value: Any) -> dict[str, object]:
         event["event_id"]
     ):
         raise InvalidEvent("invalid event id")
-    if not isinstance(event["task_id"], str) or not _TASK_ID.fullmatch(
-        event["task_id"]
+    if (
+        not isinstance(event["task_id"], str)
+        or len(event["task_id"]) > 64
+        or not _TASK_ID.fullmatch(event["task_id"])
     ):
         raise InvalidEvent("invalid task id")
     if not isinstance(event["session_id"], str) or not _SESSION_ID.fullmatch(
         event["session_id"]
     ):
         raise InvalidEvent("invalid session id")
-    if event["repository"] != REPOSITORY:
+    if (
+        not isinstance(event["repository"], str)
+        or event["repository"] not in REPOSITORIES
+    ):
         raise InvalidEvent("unexpected repository")
     if not isinstance(event["status"], str) or event["status"] not in STATUSES:
         raise InvalidEvent("unsupported status")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from callback.events import REPOSITORY, STATUSES
+from callback.events import STATUSES
 
 DemoStatus = Literal["READY_FOR_TL_REVIEW", "BLOCKED"]
 
@@ -15,9 +15,9 @@ def synthetic_event(status: DemoStatus) -> dict[str, object]:
     return {
         "version": 1,
         "event_id": f"synthetic-200-{status.lower().replace('_', '-')}",
-        "task_id": "CALLBACK-01",
+        "task_id": "R2-CLEAN-07C3F2B",
         "session_id": "synthetic-200",
-        "repository": REPOSITORY,
+        "repository": "builacviet/agent-workflow",
         "status": status,
         "pr": 200,
     }

@@ -11,6 +11,17 @@ def test_synthetic_200_event_is_valid_and_deterministic() -> None:
 
     assert event == synthetic_event("READY_FOR_TL_REVIEW")
     assert event["pr"] == 200
+    assert event["repository"] == "builacviet/agent-workflow"
+    assert event["task_id"] == "R2-CLEAN-07C3F2B"
+    assert validate_event(event) == event
+
+
+def test_accepts_bounded_multi_segment_task_ids_for_allowed_repositories() -> None:
+    event = synthetic_event("BLOCKED") | {
+        "repository": "builacviet/agent-dev-commander",
+        "task_id": "CALLBACK-01-ROUND-2",
+    }
+
     assert validate_event(event) == event
 
 
@@ -19,6 +30,9 @@ def test_synthetic_200_event_is_valid_and_deterministic() -> None:
     [
         {"status": "RUN_COMMAND"},
         {"repository": "someone/else"},
+        {"repository": []},
+        {"task_id": "CALLBACK-01-ROUND-2-EXTRA-SEGMENT"},
+        {"task_id": "CALLBACK-01-" + "A" * 48},
         {"pr": True},
         {"sha": "../../etc/passwd"},
         {"url": "https://example.invalid"},

@@ -12,6 +12,10 @@ async function state() {
   return chrome.storage.local.get(["boundChatUrl", "pendingEvents", "bridgeToken"]);
 }
 
+async function command(message) {
+  return chrome.runtime.sendMessage(message);
+}
+
 function render(stored) {
   tokenInput.value = typeof stored.bridgeToken === "string" ? stored.bridgeToken : "";
   boundChat.textContent = CallbackCore.validConversationUrl(stored.boundChatUrl)
@@ -32,13 +36,12 @@ document.getElementById("save-token").addEventListener("click", async () => {
     statusBox.textContent = "Token must be 32–128 URL-safe characters.";
     return;
   }
-  await chrome.storage.local.set({ bridgeToken: token });
+  if (!await command({ action: "saveToken", token })) return;
   statusBox.textContent = "Token saved locally. Polling runs every 30 seconds.";
 });
 
 document.getElementById("clear-setup").addEventListener("click", async () => {
-  await chrome.storage.local.clear();
-  await chrome.action.setBadgeText({ text: "" });
+  await command({ action: "clearSetup" });
   tokenInput.value = "";
   statusBox.textContent = "Token, binding, and pending events cleared from this extension.";
   render(await state());
@@ -47,10 +50,10 @@ document.getElementById("clear-setup").addEventListener("click", async () => {
 document.getElementById("bind-chat").addEventListener("click", async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab || !CallbackCore.validConversationUrl(tab.url)) {
-    statusBox.textContent = "Open an existing chatgpt.com /c/<UUID> conversation first.";
+    statusBox.textContent = "Open an existing supported chatgpt.com conversation first.";
     return;
   }
-  await chrome.storage.local.set({ boundChatUrl: tab.url });
+  if (!await command({ action: "bindChat", url: tab.url })) return;
   statusBox.textContent = "Conversation bound. Rebind explicitly from another conversation.";
   render(await state());
 });
@@ -77,20 +80,7 @@ copyButton.addEventListener("click", async () => {
 });
 
 dismissButton.addEventListener("click", async () => {
-  const stored = await state();
-  const pending = Array.isArray(stored.pendingEvents)
-    ? stored.pendingEvents.filter(CallbackCore.isValidEvent).slice(1)
-    : [];
-  await chrome.storage.local.set({ pendingEvents: pending });
-  if (pending.length) {
-    const badge = pending.length > 9 ? "9+" : String(pending.length);
-    await chrome.action.setBadgeText({ text: badge });
-    await chrome.action.setBadgeBackgroundColor({ color: pending[0].status === "BLOCKED" ? "#b42318" : "#176b3a" });
-    await chrome.action.setTitle({ title: `Commander callback: ${pending[0].status}` });
-  } else {
-    await chrome.action.setBadgeText({ text: "" });
-    await chrome.action.setTitle({ title: "Commander callback" });
-  }
+  await command({ action: "dismissEvent" });
   statusBox.textContent = "Event dismissed locally; no message was sent.";
   render(await state());
 });
