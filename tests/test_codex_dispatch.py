@@ -53,6 +53,11 @@ print(json.dumps({"type":"thread.started", "thread_id":"11111111-1111-1111-1111-
 print(json.dumps({"type":"turn.started"}), flush=True)
 print(json.dumps({"type":"item.started"}), flush=True)
 if os.environ.get("DELAY"): time.sleep(2)
+if os.environ.get("COMMIT"):
+ import subprocess
+ with open("file", "w") as f: f.write("committed change")
+ subprocess.run(["git", "add", "file"], check=True)
+ subprocess.run(["git", "commit", "-m", "fake change"], check=True, stdout=sys.stderr)
 print(json.dumps({"type":"turn.completed", "usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}), flush=True)
 sys.exit(int(os.environ.get("RC", "0")))
 """)
@@ -146,6 +151,7 @@ def test_start_resume_argv_logs_and_status(setup):
     record = {
         **setup["record"],
         "operation": "resume",
+        "prior_invocation": "run-000001",
         "session": "11111111-1111-1111-1111-111111111111",
     }
     setup["auth"].write_text(json.dumps(record))
@@ -197,6 +203,7 @@ def test_failure_and_malformed_state_refuse_resume(setup):
             {
                 **setup["record"],
                 "operation": "resume",
+                "prior_invocation": "run-000001",
                 "session": "11111111-1111-1111-1111-111111111111",
             }
         )
@@ -253,6 +260,7 @@ def test_mismatches_and_stale_state(setup):
             {
                 **setup["record"],
                 "operation": "resume",
+                "prior_invocation": "run-000001",
                 "session": "22222222-2222-2222-2222-222222222222",
             }
         )
@@ -377,9 +385,113 @@ def test_missing_outcome_is_ambiguous_and_never_resumed(setup):
     assert status["state"] == "AMBIGUOUS_RECONCILE"
     session = "11111111-1111-1111-1111-111111111111"
     setup["auth"].write_text(
-        json.dumps({**setup["record"], "operation": "resume", "session": session})
+        json.dumps(
+            {
+                **setup["record"],
+                "operation": "resume",
+                "prior_invocation": "run-000001",
+                "session": session,
+            }
+        )
     )
     assert (
         dispatch(setup, "resume", *setup["opts"], "--session", session).returncode == 1
     )
     assert len((setup["tmp"] / "capture").read_text().splitlines()) == 1
+
+
+def test_resume_authorization_is_bound_to_prior_invocation(setup):
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 0
+    session = "11111111-1111-1111-1111-111111111111"
+    record = {
+        **setup["record"],
+        "operation": "resume",
+        "session": session,
+        "prior_invocation": "run-000001",
+    }
+    setup["auth"].write_text(json.dumps(record))
+    assert (
+        dispatch(setup, "resume", *setup["opts"], "--session", session).returncode == 0
+    )
+    assert (
+        dispatch(setup, "resume", *setup["opts"], "--session", session).returncode == 1
+    )
+    assert len((setup["tmp"] / "capture").read_text().splitlines()) == 2
+    record["prior_invocation"] = "run-000002"
+    setup["auth"].write_text(json.dumps(record))
+    assert (
+        dispatch(setup, "resume", *setup["opts"], "--session", session).returncode == 0
+    )
+    assert len((setup["tmp"] / "capture").read_text().splitlines()) == 3
+
+
+def test_invalid_usage_relationships_do_not_get_masked():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("dispatch_usage", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    meta = {"model": "m", "effort": "medium"}
+    runs = [
+        (
+            Path(f"run-{i}"),
+            {
+                "metadata": meta,
+                "malformed": False,
+                "events": [{"type": "turn.completed", "usage": usage}],
+            },
+        )
+        for i, usage in enumerate(
+            [
+                {
+                    "input_tokens": 100,
+                    "cached_input_tokens": 150,
+                    "output_tokens": 10,
+                    "reasoning_output_tokens": 20,
+                },
+                {
+                    "input_tokens": 300,
+                    "cached_input_tokens": 0,
+                    "output_tokens": 10,
+                    "reasoning_output_tokens": 0,
+                },
+            ]
+        )
+    ]
+    result = module.telemetry(runs)
+    assert result["total"]["input_tokens"] == 400
+    assert result["total"]["cached_input_tokens"] is None
+    assert result["total"]["cache_hit_percent"] is None
+    assert result["total"]["uncached_input_tokens"] is None
+    assert result["total"]["output_tokens"] == 20
+    assert result["total"]["reasoning_output_tokens"] is None
+
+
+def test_change_evidence_clean_dirty_resume_and_commit(setup):
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 0
+    status = json.loads(dispatch(setup, "status", "--task", "TASK-1").stdout)
+    assert status["change_evidence"] == "unchanged"
+    (setup["work"] / "file").write_text("existing dirty work")
+    session = "11111111-1111-1111-1111-111111111111"
+    record = {
+        **setup["record"],
+        "operation": "resume",
+        "session": session,
+        "prior_invocation": "run-000001",
+    }
+    setup["auth"].write_text(json.dumps(record))
+    assert (
+        dispatch(setup, "resume", *setup["opts"], "--session", session).returncode == 0
+    )
+    status = json.loads(dispatch(setup, "status", "--task", "TASK-1").stdout)
+    assert status["change_evidence"] == "unknown"
+    assert call("git", "checkout", "--", "file", cwd=setup["work"]).returncode == 0
+    setup["env"]["COMMIT"] = "1"
+    record["prior_invocation"] = "run-000002"
+    setup["auth"].write_text(json.dumps(record))
+    assert (
+        dispatch(setup, "resume", *setup["opts"], "--session", session).returncode == 0
+    )
+    status = json.loads(dispatch(setup, "status", "--task", "TASK-1").stdout)
+    assert status["change_evidence"] == "changed"
+    assert call("git", "status", "--porcelain", cwd=setup["work"]).stdout == ""

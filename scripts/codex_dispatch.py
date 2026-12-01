@@ -149,6 +149,10 @@ def validate(args: argparse.Namespace) -> tuple[Path, dict]:
         ):
             raise Refusal("Invalid session ID")
         expected["session"] = args.session
+        previous = record.get("prior_invocation")
+        if not isinstance(previous, str) or not re.fullmatch(r"run-[0-9]{6}", previous):
+            raise Refusal("Resume authorization must identify the prior invocation")
+        expected["prior_invocation"] = previous
     if (
         any(record.get(k) != v for k, v in expected.items())
         or record.get("approved") is not True
@@ -199,6 +203,33 @@ def process_identity(pid: int) -> str | None:
         return fields[19]  # starttime, field 22
     except (OSError, IndexError):
         return None
+
+
+def worktree_evidence(worktree: Path) -> dict:
+    try:
+        return {
+            "head": git(worktree, "rev-parse", "HEAD"),
+            "dirty": bool(
+                git(worktree, "status", "--porcelain", "--untracked-files=all")
+            ),
+        }
+    except Refusal:
+        return {"head": None, "dirty": None}
+
+
+def change_evidence(before: object, after: object) -> str:
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return "unknown"
+    if (
+        not before.get("head")
+        or not after.get("head")
+        or type(before.get("dirty")) is not bool
+        or type(after.get("dirty")) is not bool
+    ):
+        return "unknown"
+    if before["head"] != after["head"] or before["dirty"] != after["dirty"]:
+        return "changed"
+    return "unknown" if before["dirty"] else "unchanged"
 
 
 def inspect(run: Path) -> dict:
@@ -269,6 +300,10 @@ def inspect(run: Path) -> dict:
         "malformed": malformed,
         "outcome": outcome,
         "metadata": meta,
+        "change_evidence": change_evidence(
+            meta.get("worktree_before"),
+            outcome.get("worktree_after") if outcome else None,
+        ),
     }
 
 
@@ -302,6 +337,18 @@ def telemetry(runs: list[tuple[Path, dict]]) -> dict:
             for key in keys:
                 value = usage.get(key) if valid else None
                 values[key] = value if type(value) is int and value >= 0 else None
+            if (
+                values["input_tokens"] is not None
+                and values["cached_input_tokens"] is not None
+                and values["cached_input_tokens"] > values["input_tokens"]
+            ):
+                values["cached_input_tokens"] = None
+            if (
+                values["output_tokens"] is not None
+                and values["reasoning_output_tokens"] is not None
+                and values["reasoning_output_tokens"] > values["output_tokens"]
+            ):
+                values["reasoning_output_tokens"] = None
             if (
                 values["input_tokens"] is not None
                 and values["cached_input_tokens"] is not None
@@ -396,6 +443,7 @@ def main() -> int:
                         "task": args.task,
                         "state": latest["state"],
                         "session": latest["session"],
+                        "change_evidence": latest["change_evidence"],
                         "exit_code": latest["outcome"].get("exit_code")
                         if latest["outcome"]
                         else None,
@@ -443,6 +491,8 @@ def main() -> int:
             if args.command == "resume":
                 if not runs:
                     raise Refusal("No existing session")
+                if authority["prior_invocation"] != runs[-1].name:
+                    raise Refusal("Resume authorization is stale or already consumed")
                 # Already holding the lock; inspect's liveness probe must not be used here.
                 for previous in runs:
                     meta = read_json(previous / "invocation.json")
@@ -510,6 +560,7 @@ def main() -> int:
                 {
                     **authority,
                     "started_at": now(),
+                    "worktree_before": worktree_evidence(worktree),
                     "invocation": run.name,
                     "operator_uid": os.getuid(),
                     "codex_path": shutil.which("codex"),
@@ -560,12 +611,20 @@ def main() -> int:
                 err.flush()
                 os.fsync(out.fileno())
                 os.fsync(err.fileno())
-            atomic(run / "outcome.json", {"exit_code": rc, "ended_at": now()})
+            atomic(
+                run / "outcome.json",
+                {
+                    "exit_code": rc,
+                    "ended_at": now(),
+                    "worktree_after": worktree_evidence(worktree),
+                },
+            )
         print(
             json.dumps(
                 {
                     "task": args.task,
                     "state": inspect(run)["state"],
+                    "change_evidence": inspect(run)["change_evidence"],
                     "log_directory": str(run),
                     "exit_code": rc,
                     "note": "Exit is not proof of task completion; inspect status and reconcile independently.",
