@@ -20,10 +20,28 @@ same OS user remain trusted. Do not share the port via a proxy or tunnel.
 
 The page polls every two seconds and lists up to 200 invocation records.
 Select a task/run to see duration, exit evidence, per-turn token usage,
-tool-start counts and the latest 150 structured events. It does not
-display raw prompts, command lines, model messages, tool output, stderr
-or final text. The latest 2 MiB of an event stream is read; if incomplete
-or truncated, counts are partial and token totals unknown. An active
+tool-start counts and terminal-style **Activity** (default) or the original
+**Events** view. Activity includes user-facing agent messages, commands,
+aggregated command output, exit codes, file changes when available and
+the final message. Command snapshots are grouped by item identity. New
+entries follow the bottom only if the operator was already there; switching
+runs or views follows the newest entries.
+
+The latest 2 MiB of the event stream and up to 150 display entries are used;
+individual text fields are bounded (8,000 characters, commands 2,000).
+The final file is read only for a stopped run, using the same private-file
+checks. A partial event stream means counts are partial and token totals
+unknown. This is not a full terminal stream: only output written by Codex
+into its structured events is available. Long content is explicitly
+truncated. The default API response remains event summaries only; the
+Activity UI requests the additional fields explicitly.
+
+Basic masking covers common token/key formats, but arbitrary command output
+or messages can still contain sensitive data. Treat the display as private
+local log access; never share screenshots or expose the service to untrusted
+peers. The monitor does not read prompt files, reasoning, arbitrary MCP
+arguments/results, raw stderr, environment or credential files. All log
+text is rendered as text, never as HTML. An active
 process is a local PID/start-time observation, not dispatcher admission
 or proof of completion. Stopped records require independent reconciliation
 and Git/CI evidence. Token usage is not subscription quota.
@@ -113,3 +131,12 @@ docker compose up -d
 
 Existing users must use the migration procedure instead. Never use an empty
 volume to bypass dispatcher duplicate-prevention state.
+
+
+## Subsequent image updates
+
+Once the external registry volume is populated, no migration is needed for
+a monitor-only update. On the Docker host, pause dispatch, verify idle state,
+pull the approved main revision, preserve the previous image tag, build and
+recreate the Commander service using the existing volume. Verify registry
+ownership, history, pairing and both log views before resuming dispatch.

@@ -173,6 +173,124 @@ def summarize_event(event: dict) -> str:
     return kind
 
 
+ACTIVITY_LIMIT = 150
+TEXT_LIMIT = 8_000
+
+# Best effort only; arbitrary secrets can still appear in local log text.
+SECRET_PATTERNS = (
+    re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
+    ),
+    re.compile(
+        r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,})\b"
+    ),
+    re.compile(r"""(?i)\bbearer[ \t]+[^\s'"]+"""),
+    re.compile(
+        r"""(?i)\b(?:[A-Za-z0-9_]*(?:token|api_key|password|secret|private_key))["']?\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s,;]+)"""
+    ),
+)
+
+
+def display_text(value: object, limit: int = TEXT_LIMIT) -> str:
+    if not isinstance(value, str):
+        return ""
+    for pattern in SECRET_PATTERNS:
+        value = pattern.sub("[redacted]", value)
+    value = "".join(char for char in value if char.isprintable() or char in "\n\t")
+    if len(value) > limit:
+        return value[:limit] + "\n… [display truncated]"
+    return value
+
+
+def activity_rows(events: list[dict], final: str = "") -> list[dict]:
+    rows = []
+    positions = {}
+    turn = 0
+    for event in events:
+        kind = event["type"]
+        if kind == "turn.started":
+            turn += 1
+        item = event.get("item")
+        if kind not in {
+            "item.started",
+            "item.updated",
+            "item.completed",
+        } or not isinstance(item, dict):
+            if kind in {"turn.started", "turn.completed", "turn.failed", "error"}:
+                rows.append({"kind": "event", "text": kind})
+            continue
+        item_kind = item.get("type")
+        phase = kind.removeprefix("item.")
+        if item_kind == "agent_message":
+            row = {"kind": "agent", "text": display_text(item.get("text"))}
+        elif item_kind == "command_execution":
+            code = item.get("exit_code")
+            status = phase
+            if type(code) is int and -255 <= code <= 255:
+                status += f" · exit {code}"
+            row = {
+                "kind": "command",
+                "text": display_text(item.get("command"), 2_000),
+                "output": display_text(item.get("aggregated_output")),
+                "status": status,
+            }
+        elif item_kind == "file_change":
+            changes = item.get("changes")
+            lines = []
+            if isinstance(changes, list):
+                for change in changes[:50]:
+                    if isinstance(change, dict):
+                        path = display_text(change.get("path"), 500)
+                        action = change.get("kind")
+                        if path:
+                            label = (
+                                action
+                                if action in ("add", "update", "delete")
+                                else "change"
+                            )
+                            lines.append(f"{label}: {path}")
+                if len(changes) > 50:
+                    lines.append("… [file list truncated]")
+            row = {
+                "kind": "file",
+                "text": display_text("\n".join(lines)),
+                "status": phase,
+            }
+        else:
+            # No reasoning, MCP arguments/results or arbitrary event payloads.
+            continue
+        identity = item.get("id")
+        key = (turn, item_kind, identity) if isinstance(identity, str) else None
+        if key is not None and key in positions:
+            old = rows[positions[key]]
+            for field in ("text", "output"):
+                if not row.get(field) and old.get(field):
+                    row[field] = old[field]
+            rows[positions[key]] = row
+        elif row.get("text") or row.get("output") or row["kind"] == "command":
+            if key is not None:
+                positions[key] = len(rows)
+            rows.append(row)
+    if final:
+        last_agent = next(
+            (row for row in reversed(rows) if row["kind"] == "agent"), None
+        )
+        if last_agent is not None and last_agent["text"].strip() == final.strip():
+            last_agent["kind"] = "final"
+        else:
+            rows.append({"kind": "final", "text": final})
+    return rows[-ACTIVITY_LIMIT:]
+
+
+def final_message(run: Path) -> str:
+    try:
+        data, partial = read_private(run / "final.txt", RECORD_LIMIT, tail=True)
+    except (OSError, ValueError):
+        return ""
+    text = display_text(data.decode("utf-8", errors="replace"))
+    return ("… [earlier final text omitted]\n" if partial else "") + text
+
+
 def optional_record(path: Path) -> dict:
     try:
         return record(path)
@@ -180,7 +298,7 @@ def optional_record(path: Path) -> dict:
         return {}
 
 
-def detail(root: Path, task: str, invocation: str) -> dict:
+def detail(root: Path, task: str, invocation: str, *, activity: bool = False) -> dict:
     if not TASK.fullmatch(task) or not RUN.fullmatch(invocation):
         raise ValueError("invalid selection")
     run = root / task / invocation
@@ -215,7 +333,7 @@ def detail(root: Path, task: str, invocation: str) -> dict:
     usage = telemetry(
         [(run, {"metadata": meta, "events": events, "malformed": partial})]
     )["total"]
-    return {
+    result = {
         **meta,
         "state": state,
         "exit_code": exit_code,
@@ -231,12 +349,56 @@ def detail(root: Path, task: str, invocation: str) -> dict:
         "usage": usage,
         "events": [summarize_event(event) for event in events[-150:]],
     }
+    if activity:
+        result["activity"] = activity_rows(
+            events, final_message(run) if exit_code is not None else ""
+        )
+    return result
 
 
 SCRIPT = r"""
 const select = document.querySelector('#run');
 const output = document.querySelector('#summary');
 const log = document.querySelector('#log');
+const view = document.querySelector('#view');
+let displayedKey = '';
+let displayedContent = '';
+function renderLog(data, key, mode) {
+  const rows = mode === 'activity' ? data.activity :
+    data.events.map(text => ({kind: 'event', text}));
+  const serialized = JSON.stringify([data.partial, rows]);
+  if (key === displayedKey && serialized === displayedContent) return;
+  const changed = key !== displayedKey;
+  const bottom = changed || log.scrollHeight - log.scrollTop - log.clientHeight < 20;
+  const previousTop = log.scrollTop;
+  log.replaceChildren();
+  if (data.partial) {
+    const notice = document.createElement('div');
+    notice.className = 'notice';
+    notice.textContent = 'Partial log: earlier or incomplete events omitted.';
+    log.append(notice);
+  }
+  for (const row of rows) {
+    const entry = document.createElement('div');
+    entry.className = 'entry ' + row.kind;
+    const label = document.createElement('div');
+    label.className = 'label';
+    label.textContent = row.kind.toUpperCase() + (row.status ? ' · ' + row.status : '');
+    const body = document.createElement('div');
+    body.textContent = row.kind === 'command' ? '$ ' + row.text : row.text;
+    entry.append(label, body);
+    if (row.output) {
+      const result = document.createElement('div');
+      result.className = 'command-output';
+      result.textContent = row.output;
+      entry.append(result);
+    }
+    log.append(entry);
+  }
+  displayedKey = key;
+  displayedContent = serialized;
+  log.scrollTop = bottom ? log.scrollHeight : previousTop;
+}
 async function get(path) {
   const response = await fetch(path, {cache: 'no-store'});
   if (!response.ok) throw Error('unavailable');
@@ -258,10 +420,16 @@ async function refresh() {
     if (!select.value) {
       output.textContent = 'No invocation evidence';
       log.textContent = '';
+      displayedKey = '';
       return;
     }
-    const [task, run] = select.value.split('/');
-    const data = await get('/api/run?' + new URLSearchParams({task, run}));
+    const selected = select.value;
+    const mode = view.value;
+    const [task, run] = selected.split('/');
+    const query = new URLSearchParams({task, run});
+    if (mode === 'activity') query.set('view', 'activity');
+    const data = await get('/api/run?' + query);
+    if (select.value !== selected || view.value !== mode) return;
     const n = value => value == null ? 'unknown' : value.toLocaleString();
     output.textContent = [
       data.state, data.model + ' / ' + data.effort,
@@ -276,12 +444,11 @@ async function refresh() {
       'Cache hit: ' + (data.usage.cache_hit_percent == null ?
         'unknown' : data.usage.cache_hit_percent.toFixed(2) + '%')
     ].join('  |  ');
-    const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 20;
-    log.textContent = data.events.join('\n');
-    if (bottom) log.scrollTop = log.scrollHeight;
+    renderLog(data, selected + '/' + mode, mode);
   } catch {
     output.textContent = 'Monitor data unavailable';
     log.textContent = '';
+    displayedKey = '';
   }
 }
 async function poll() {
@@ -297,16 +464,23 @@ HTML = (
 <style>
 body{font:15px system-ui;background:#101820;color:#e2e8f0;max-width:1000px;
 margin:32px auto;padding:0 18px}select{width:100%;padding:10px;font:inherit}
-#summary{line-height:1.8;padding:16px 0}pre{white-space:pre-wrap;
-overflow:auto;height:60vh;background:#080d13;padding:18px;border-radius:8px}
-small{color:#94a3b8}
+#summary{line-height:1.8;padding:16px 0}#log{white-space:pre-wrap;overflow-wrap:anywhere;
+overflow:auto;height:60vh;background:#080d13;padding:18px;border-radius:8px;
+font:13px/1.55 ui-monospace,Consolas,monospace}
+#view{width:auto;margin:8px 0}.entry{padding:8px 0;border-bottom:1px solid #1e293b}
+.label{font-size:11px;font-weight:bold;color:#94a3b8}.agent .label{color:#93c5fd}
+.command .label{color:#7dd3fc}.command-output{color:#cbd5e1;margin-top:6px}
+.file .label{color:#fcd34d}.final .label{color:#86efac}
+.notice{color:#fcd34d;padding-bottom:8px}small{color:#94a3b8}
 </style><h1>Commander Monitor</h1>
 <label for="run">Execution history</label><select id="run"></select>
 <p id="summary">Loading…</p>
-<small>Latest 150 structured events. Polls every 2 seconds.
-No raw command, prompt or tool output. Token usage is not quota.
-Task success requires independent review.</small>
-<pre id="log"></pre><script>"""
+<label for="view">Log view</label>
+<select id="view"><option value="activity">Activity</option><option value="events">Events</option></select>
+<small>Latest 150 activity entries / events from the bounded log tail. Polls every 2 seconds.
+Internal only: log text may contain sensitive data despite basic masking.
+Token usage is not quota. Task success requires independent review.</small>
+<div id="log"></div><script>"""
     + SCRIPT
     + "</script></html>"
 ).encode()
@@ -355,11 +529,18 @@ def handler(root: Path):
                     data = history(root)
                 elif target.path == "/api/run":
                     query = parse_qs(target.query, strict_parsing=True)
-                    if set(query) != {"task", "run"} or any(
-                        len(values) != 1 for values in query.values()
+                    if (
+                        set(query) not in ({"task", "run"}, {"task", "run", "view"})
+                        or any(len(values) != 1 for values in query.values())
+                        or query.get("view", ["activity"]) != ["activity"]
                     ):
                         raise ValueError("invalid query")
-                    data = detail(root, query["task"][0], query["run"][0])
+                    data = detail(
+                        root,
+                        query["task"][0],
+                        query["run"][0],
+                        activity="view" in query,
+                    )
                 else:
                     self.reply(404, b"Not found", "text/plain")
                     return
