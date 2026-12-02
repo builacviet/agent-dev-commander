@@ -202,3 +202,135 @@ def test_remote_entrypoint_requires_private_registry(tmp_path):
     started = invoke()
     assert started.returncode == 0
     assert "REMOTE_STARTED" in started.stdout
+
+
+def event(kind, item_type, identity, **fields):
+    return {
+        "type": kind,
+        "item": {"type": item_type, "id": identity, **fields},
+    }
+
+
+def test_activity_snapshots_and_final(registry):
+    root, run = registry
+    events = [
+        {"type": "turn.started"},
+        event("item.completed", "agent_message", "a", text="Inspecting runtime"),
+        event("item.started", "command_execution", "b", command="pytest -q"),
+        event("item.updated", "command_execution", "b", aggregated_output="running"),
+        event(
+            "item.completed",
+            "command_execution",
+            "b",
+            aggregated_output="42 passed",
+            exit_code=0,
+        ),
+        event(
+            "item.completed",
+            "file_change",
+            "c",
+            changes=[{"kind": "update", "path": "src/runtime.py"}],
+        ),
+        event("item.completed", "reasoning", "d", text="PRIVATE_REASONING_CANARY"),
+        event("item.completed", "mcp_tool_call", "e", result="PRIVATE_MCP_CANARY"),
+        event("item.completed", "agent_message", "f", text="Finished"),
+        {"type": "turn.completed"},
+    ]
+    path = run / "events.jsonl"
+    path.write_text("".join(json.dumps(value) + "\n" for value in events))
+    final = run / "final.txt"
+    final.write_text("Finished\n")
+    final.chmod(0o600)
+    data = monitor.detail(root, "TASK-1", run.name, activity=True)
+    rows = data["activity"]
+    assert [row["kind"] for row in rows] == [
+        "event",
+        "agent",
+        "command",
+        "file",
+        "final",
+        "event",
+    ]
+    assert rows[1]["text"] == "Inspecting runtime"
+    assert rows[2] == {
+        "kind": "command",
+        "text": "pytest -q",
+        "output": "42 passed",
+        "status": "completed · exit 0",
+    }
+    assert rows[3]["text"] == "update: src/runtime.py"
+    assert rows[4]["text"] == "Finished"
+    for canary in ("SECRET_CANARY", "PRIVATE_REASONING_CANARY", "PRIVATE_MCP_CANARY"):
+        assert canary not in json.dumps(data)
+    assert "activity" not in monitor.detail(root, "TASK-1", run.name)
+
+
+def test_activity_final_is_private_and_bounded(registry, tmp_path):
+    root, run = registry
+    outside = tmp_path / "outside"
+    outside.write_text("OUTSIDE_CANARY")
+    outside.chmod(0o600)
+    final = run / "final.txt"
+    final.symlink_to(outside)
+    data = monitor.detail(root, "TASK-1", run.name, activity=True)
+    assert "OUTSIDE_CANARY" not in json.dumps(data)
+    final.unlink()
+    final.write_text("Z" * (monitor.TEXT_LIMIT + 1))
+    final.chmod(0o600)
+    assert monitor.final_message(run).endswith("[display truncated]")
+
+
+def test_activity_bounds_and_common_masking():
+    token = "ghp_" + "X" * 36
+    key = "-----BEGIN PRIVATE KEY-----\nSYNTHETIC_PEM\n-----END PRIVATE KEY-----"
+    text = f"hello {token}\nAPI_KEY=TEST_VALUE\nBearer SYNTHETIC_BEARER\n{key}\n<svg onload=alert(1)>"
+    shown = monitor.display_text(text)
+    for secret in (token, "TEST_VALUE", "SYNTHETIC_BEARER", "SYNTHETIC_PEM"):
+        assert secret not in shown
+    assert "<svg onload=alert(1)>" in shown
+    assert ".textContent =" in monitor.SCRIPT
+    assert "innerHTML" not in monitor.SCRIPT
+    assert monitor.display_text("a" * 100, 10) == "a" * 10 + "\n… [display truncated]"
+    rows = monitor.activity_rows(
+        [
+            event("item.completed", "agent_message", str(i), text=str(i))
+            for i in range(monitor.ACTIVITY_LIMIT + 10)
+        ]
+    )
+    assert len(rows) == monitor.ACTIVITY_LIMIT
+    assert rows[0]["text"] == "10"
+
+
+def test_activity_http_explicit_view(registry):
+    root, run = registry
+    with HTTPServer(("127.0.0.1", 0), monitor.handler(root)) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+        try:
+            path = "/api/run?task=TASK-1&run=" + run.name
+            connection.request("GET", path)
+            response = connection.getresponse()
+            assert response.status == 200
+            assert "activity" not in json.loads(response.read())
+            connection.request("GET", path + "&view=activity")
+            response = connection.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read())["activity"]
+            for suffix in ("&view=raw", "&view=activity&view=activity"):
+                connection.request("GET", path + suffix)
+                response = connection.getresponse()
+                assert response.status == 400
+                response.read()
+            connection.request(
+                "GET",
+                path + "&view=activity",
+                headers={"Origin": "https://evil.invalid"},
+            )
+            response = connection.getresponse()
+            assert response.status == 403
+            response.read()
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join(timeout=3)
