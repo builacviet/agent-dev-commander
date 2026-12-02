@@ -1,3 +1,7 @@
 *
 !Dockerfile
 !entrypoint.sh
+!scripts/
+scripts/*
+!scripts/commander_monitor.py
+!scripts/codex_dispatch.py

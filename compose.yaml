@@ -30,7 +30,11 @@ services:
       - ./credentials/github/github.env
       - ./credentials/notion/notion.env
 
+    ports:
+      - "127.0.0.1:8765:8765"
+
     volumes:
+      - dispatch-state:/home/node/.local/state/commander-dispatch
       - workspace:/workspace
       - codex-state:/home/node/.codex
       - commander-state:/home/node/.desktop-commander-device
@@ -68,3 +72,7 @@ volumes:
     name: agent-dev-codex-state
   commander-state:
     name: agent-dev-commander-state
+
+  dispatch-state:
+    name: agent-dev-commander-dispatch-state
+    external: true
