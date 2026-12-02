@@ -194,7 +194,8 @@ def detail(root: Path, task: str, invocation: str) -> dict:
     process = optional_record(run / "process.json")
     pid, start = process.get("pid"), process.get("starttime")
     live = (
-        type(pid) is int
+        not outcome
+        and type(pid) is int
         and 0 < pid <= 2**31 - 1
         and isinstance(start, str)
         and start.isdecimal()
@@ -371,12 +372,23 @@ def handler(root: Path):
     return MonitorHandler
 
 
+def bind_address(container_bind: bool) -> str:
+    return "0.0.0.0" if container_bind else "127.0.0.1"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--container-bind",
+        action="store_true",
+        help="Compose only: bind inside container; publish host loopback port only",
+    )
     args = parser.parse_args()
     root = Path.home() / ".local" / "state" / "commander-dispatch"
-    with HTTPServer(("127.0.0.1", args.port), handler(root)) as server:
+    with HTTPServer(
+        (bind_address(args.container_bind), args.port), handler(root)
+    ) as server:
         print(f"Commander Monitor: http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()
 

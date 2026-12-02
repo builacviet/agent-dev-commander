@@ -43,4 +43,25 @@ codex --version
 
 echo "[READY] Development environment initialized."
 
+# The registry is authoritative for duplicate prevention. Never start Remote
+# with a missing or publicly accessible dispatch-state directory.
+if [[ "$#" -eq 2 && "$1" == "desktop-commander" && "$2" == "remote" ]]; then
+    dispatch_state="$HOME/.local/state/commander-dispatch"
+    if [[ ! -d "$dispatch_state" || -L "$dispatch_state" ]] ||
+        [[ "$(stat -c '%u:%g:%a' "$dispatch_state")" != "$(id -u):$(id -g):700" ]]; then
+        echo "[ERROR] Invalid private dispatch-state volume; see monitor migration guide." >&2
+        exit 1
+    fi
+
+    # Best-effort read-only monitor. Keep Remote as the foreground process and
+    # preserve its stdin/signal behavior. Docker init reaps exited children;
+    # container shutdown removes remaining processes. Monitor failure does not
+    # stop Remote. Strip environment variables, but this is not a new sandbox.
+    (
+        cd /opt/commander-monitor
+        exec env -i HOME="$HOME" PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 \
+            python -m scripts.commander_monitor --container-bind
+    ) </dev/null &
+fi
+
 exec "$@"

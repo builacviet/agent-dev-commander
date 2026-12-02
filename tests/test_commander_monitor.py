@@ -142,3 +142,63 @@ def test_http_read_only_and_host_validation(registry):
             connection.close()
             server.shutdown()
             thread.join(timeout=3)
+
+
+def test_container_bind_requires_explicit_opt_in():
+    assert monitor.bind_address(False) == "127.0.0.1"
+    assert monitor.bind_address(True) == "0.0.0.0"
+
+
+def test_terminal_evidence_wins_over_reused_pid(registry, monkeypatch):
+    root, run = registry
+    process = run / "process.json"
+    process.write_text(json.dumps({"pid": os.getpid(), "starttime": "123"}))
+    process.chmod(0o600)
+    monkeypatch.setattr(monitor, "process_identity", lambda _: "123")
+    assert monitor.detail(root, "TASK-1", run.name)["state"] == "Stopped - reconcile"
+
+
+def test_remote_entrypoint_requires_private_registry(tmp_path):
+    import subprocess
+    from pathlib import Path
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    home = tmp_path / "home"
+    root = home / ".local" / "state" / "commander-dispatch"
+    root.mkdir(parents=True, mode=0o700)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    for name in ("node", "python3", "python", "git", "codex", "desktop-commander"):
+        command = fake_bin / name
+        command.write_text(
+            "#!/bin/sh\necho REMOTE_STARTED\n"
+            if name == "desktop-commander"
+            else "#!/bin/sh\nexit 0\n"
+        )
+        command.chmod(0o700)
+    env = {
+        "HOME": str(home),
+        "PATH": str(fake_bin) + ":/usr/bin:/bin",
+        "REPO_DIR": str(repo),
+    }
+    entrypoint = Path(__file__).resolve().parents[1] / "entrypoint.sh"
+
+    def invoke():
+        return subprocess.run(
+            ["bash", str(entrypoint), "desktop-commander", "remote"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+
+    root.chmod(0o755)
+    refused = invoke()
+    assert refused.returncode != 0
+    assert "REMOTE_STARTED" not in refused.stdout
+    root.chmod(0o700)
+    started = invoke()
+    assert started.returncode == 0
+    assert "REMOTE_STARTED" in started.stdout
