@@ -44,13 +44,10 @@ def _make_handler(queue: EventQueue, extension_id: str) -> type[BaseHTTPRequestH
             self.wfile.write(body)
             self.close_connection = True
 
-        def _origin_and_host_valid(self, *, allow_missing_origin: bool = False) -> bool:
-            hosts = self.headers.get_all("Host", [])
-            origins = self.headers.get_all("Origin", [])
-            # Privileged extension fetches may omit Origin. Bearer auth is
-            # still required on every GET; preflight requires the exact origin.
-            return hosts == [expected_host] and (
-                origins == [allowed_origin] or (allow_missing_origin and not origins)
+        def _origin_and_host_valid(self) -> bool:
+            return (
+                self.headers.get("Host") == expected_host
+                and self.headers.get("Origin") == allowed_origin
             )
 
         def do_OPTIONS(self) -> None:
@@ -82,20 +79,18 @@ def _make_handler(queue: EventQueue, extension_id: str) -> type[BaseHTTPRequestH
             self.close_connection = True
 
         def do_GET(self) -> None:
-            if not self._origin_and_host_valid(allow_missing_origin=True):
+            if not self._origin_and_host_valid():
                 self._send_json(403, {"error": "forbidden"}, cors=False)
                 return
             if self.path != "/v1/events":
                 self._send_json(404, {"error": "not found"}, cors=True)
                 return
             token = os.environ.get("CALLBACK_TOKEN", "")
-            authorizations = self.headers.get_all("Authorization", [])
-            authorization = authorizations[0] if len(authorizations) == 1 else ""
+            authorization = self.headers.get("Authorization", "")
             supplied = authorization.removeprefix("Bearer ")
             if (
                 not _TOKEN.fullmatch(token)
                 or not authorization.startswith("Bearer ")
-                or not _TOKEN.fullmatch(supplied)
                 or not hmac.compare_digest(supplied, token)
             ):
                 self._send_json(401, {"error": "unauthorized"}, cors=True)
