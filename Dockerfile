@@ -29,6 +29,31 @@ RUN apt-get update \
         python-is-python3 \
     && rm -rf /var/lib/apt/lists/*
 
+# Install PG16 from the official signed PostgreSQL APT repository. Do not
+# provision a system cluster: verification owns its disposable nonroot cluster.
+RUN install -d -m 0755 /usr/share/postgresql-common/pgdg \
+    && curl --fail --silent --show-error --location \
+        https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+        -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && chmod 0644 /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && printf '%s\n' \
+        'Types: deb' \
+        'URIs: https://apt.postgresql.org/pub/repos/apt' \
+        'Suites: bookworm-pgdg' \
+        'Components: main' \
+        'Signed-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc' \
+        > /etc/apt/sources.list.d/pgdg.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-common \
+    && sed -i -E '/^[[:space:]#]*create_main_cluster[[:space:]]*=/d' \
+        /etc/postgresql-common/createcluster.conf \
+    && printf '\ncreate_main_cluster = false\n' \
+        >> /etc/postgresql-common/createcluster.conf \
+    && apt-get install -y --no-install-recommends postgresql-16 postgresql-client-16 \
+    && clusters="$(pg_lsclusters --no-header)" \
+    && test -z "$clusters" \
+    && rm -rf /var/lib/apt/lists/*
+
 # Provision shared development checks at build time, not during Coder tasks.
 RUN python3 -m venv /opt/commander-venv \
     && /opt/commander-venv/bin/python -m pip install --no-cache-dir \
@@ -59,6 +84,14 @@ RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh \
     && chmod 755 /usr/local/bin/entrypoint.sh
 
 USER node
+
+# Fail the image build if the expected major version or nonroot tools are absent.
+RUN test "$(id -u)" != 0 \
+    && /usr/lib/postgresql/16/bin/postgres --version | grep -E '^postgres \(PostgreSQL\) 16\.' \
+    && test -x /usr/lib/postgresql/16/bin/initdb \
+    && test -x /usr/lib/postgresql/16/bin/pg_ctl \
+    && test -x /usr/lib/postgresql/16/bin/psql \
+    && test -x /usr/lib/postgresql/16/bin/pg_isready
 
 WORKDIR /workspace
 
