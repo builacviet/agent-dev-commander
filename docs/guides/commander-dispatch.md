@@ -11,6 +11,8 @@
 
 ## 2. Launch and resume
 
+The implementation lives in `commander/interfaces/dispatch.py`, `commander/application/`, `commander/infrastructure/` and `commander/composition/`. The compatibility launcher runs from both the source tree and `/opt/commander-monitor/scripts/codex_dispatch.py`; installed deployments must include the adjacent `commander/` package.
+
 Use `scripts/codex_dispatch.py` as the invocation reference. It requires Python 3.11+, Linux, Git and Codex CLI 0.161.0. The operator must independently verify the approved task, identity, authorization and network setting before each invocation. An authorization record is evidence supplied by the operator; it is not a grant and the CLI cannot authenticate the record's author. Never use this tool to widen an approval or override a native reviewer denial.
 
 Prepare a private UTF-8 prompt and a private JSON authorization record outside every Git worktree. The record must contain `approved: true`, `operation` (`start` or `resume`), `task`, `repository` (`owner/name`), `base` (full SHA), `branch`, resolved `worktree`, `model`, `effort`, `network` (`"true"` or `"false"`), `reviewer` (`"auto_review"`), and `prompt_sha256` (lowercase SHA-256 of the exact prompt bytes). A resume record must also include the independently verified `session` UUID and `prior_invocation` (the latest run directory name, such as `run-000001`). Each resume authorization is consumed by creating the next run and cannot authorize another resume. Obtain a fresh TL authorization for each resume. Specify the approved model and reasoning effort each time; there are no defaults.

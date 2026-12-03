@@ -78,6 +78,7 @@ RUN install -d -m 0700 -o node -g node /home/node/.local/state/commander-dispatc
     && install -m 0600 -o node -g node /dev/null /home/node/.local/state/commander-dispatch/.volume-init
 
 COPY scripts/commander_monitor.py scripts/codex_dispatch.py /opt/commander-monitor/scripts/
+COPY commander/ /opt/commander-monitor/commander/
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 
 RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh \

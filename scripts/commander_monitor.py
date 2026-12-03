@@ -6,15 +6,14 @@ import argparse
 import base64
 import hashlib
 import json
-import os
 import re
-import stat
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from scripts.codex_dispatch import process_identity, telemetry
+from commander.application.telemetry import telemetry
+from commander.composition.dispatch import build_state_queries
 
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}")
 RUN = re.compile(r"run-[0-9]{6}")
@@ -42,52 +41,11 @@ LOG_LIMIT = 2 * 1024 * 1024
 RECORD_LIMIT = 32 * 1024
 
 
-def private_dir(path: Path) -> bool:
-    try:
-        info = path.lstat()
-        return (
-            path.absolute() == path.resolve()
-            and stat.S_ISDIR(info.st_mode)
-            and info.st_uid == os.getuid()
-            and not info.st_mode & 0o077
-        )
-    except (OSError, RuntimeError):
-        return False
-
-
-def read_private(path: Path, limit: int, *, tail: bool = False) -> tuple[bytes, bool]:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o077
-            or info.st_nlink != 1
-        ):
-            raise ValueError("unsafe record")
-        truncated = info.st_size > limit
-        if truncated and not tail:
-            raise ValueError("record too large")
-        if truncated:
-            stream.seek(info.st_size - limit)
-        data = stream.read(limit + 1)
-        if len(data) > limit:
-            if not tail:
-                raise ValueError("record too large")
-            data = data[:limit]
-            truncated = True
-        if tail and info.st_size > limit:
-            data = data.partition(b"\n")[2]
-        return data, truncated
-
-
-def record(path: Path) -> dict:
-    data, _ = read_private(path, RECORD_LIMIT)
-    value = json.loads(data)
-    if not isinstance(value, dict):
-        raise TypeError("invalid record")
-    return value
+_state_queries = build_state_queries()
+private_dir = _state_queries.private_dir
+read_private = _state_queries.read_private
+record = _state_queries.record
+process_identity = _state_queries.process_identity
 
 
 def timestamp(value: object) -> datetime | None:

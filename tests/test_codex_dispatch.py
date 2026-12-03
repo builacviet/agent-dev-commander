@@ -285,11 +285,8 @@ def test_state_in_git_tree_is_rejected_before_creation(setup):
 
 
 def test_usage_weighted_missing_zero_unknown_and_incomplete():
-    import importlib.util
+    from commander.application import telemetry as module
 
-    spec = importlib.util.spec_from_file_location("dispatch", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     meta = {"model": "m", "effort": "medium"}
     runs = [
         (
@@ -426,11 +423,8 @@ def test_resume_authorization_is_bound_to_prior_invocation(setup):
 
 
 def test_invalid_usage_relationships_do_not_get_masked():
-    import importlib.util
+    from commander.application import telemetry as module
 
-    spec = importlib.util.spec_from_file_location("dispatch_usage", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     meta = {"model": "m", "effort": "medium"}
     runs = [
         (

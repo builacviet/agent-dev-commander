@@ -11,6 +11,8 @@ For a standalone local run from the repository root, as the registry owner:
 python -m scripts.commander_monitor
 ```
 
+The module launch path is unchanged. Shared state reads and telemetry now come from the adjacent `commander/` package, which is included in the installed `/opt/commander-monitor` layout.
+
 The standalone listener is IPv4 loopback only. Compose explicitly binds
 inside the container and publishes only host loopback port 8765. Use Docker
 Engine 28+ with the default isolated Compose bridge; do not attach untrusted
