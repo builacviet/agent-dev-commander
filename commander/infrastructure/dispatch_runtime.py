@@ -11,7 +11,11 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from commander.application.dispatch_contracts import DispatchRequest, Refusal
+from commander.application.dispatch_contracts import (
+    DispatchRequest,
+    Refusal,
+    WorktreeRegistration,
+)
 
 
 def git(path: Path, *args: str) -> str:
@@ -40,8 +44,46 @@ def process_identity(pid: int) -> str | None:
 
 
 class DispatchRuntime:
-    git = staticmethod(git)
     process_identity = staticmethod(process_identity)
+
+    def checkout_root(self, worktree: Path) -> str:
+        return git(worktree, "rev-parse", "--show-toplevel")
+
+    def checkout_branch(self, worktree: Path) -> str:
+        return git(worktree, "branch", "--show-current")
+
+    def matches_repository(self, worktree: Path, repository: str) -> bool:
+        # Preserve exactly the previously accepted provider URL spellings.
+        remote = git(worktree, "remote", "get-url", "origin")
+        return remote in (
+            f"https://github.com/{repository}.git",
+            f"https://github.com/{repository}",
+            f"git@github.com:{repository}.git",
+        )
+
+    def registration(self, worktree: Path, branch: str) -> WorktreeRegistration:
+        listing = git(worktree, "worktree", "list", "--porcelain").split("\n\n")
+        registered = any(
+            f"worktree {worktree}\n" in block + "\n"
+            and f"branch refs/heads/{branch}" in block
+            for block in listing
+        )
+        dedicated = (
+            registered
+            and len(listing) >= 2
+            and listing[0].splitlines()[0] != f"worktree {worktree}"
+        )
+        return WorktreeRegistration(registered, dedicated)
+
+    def has_changes(self, worktree: Path, *, all_untracked: bool = False) -> bool:
+        flags = ("--untracked-files=all",) if all_untracked else ()
+        return bool(git(worktree, "status", "--porcelain", *flags))
+
+    def head(self, worktree: Path) -> str:
+        return git(worktree, "rev-parse", "HEAD")
+
+    def verify_ancestry(self, worktree: Path, base: str) -> None:
+        git(worktree, "merge-base", "--is-ancestor", base, "HEAD")
 
     def version(self) -> str:
         version = subprocess.run(

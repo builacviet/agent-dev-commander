@@ -12,6 +12,7 @@ from commander.application.dispatch_contracts import (
     DispatchRequest,
     InvocationEvidence,
     Refusal,
+    WorktreeRegistration,
 )
 from commander.application.state import StateQueries, interpret
 
@@ -121,21 +122,26 @@ class MemoryState:
 
 
 class FakeRuntime:
-    def git(self, path, *args):
-        return {
-            ("rev-parse", "--show-toplevel"): str(WORKTREE),
-            ("branch", "--show-current"): "codex/task",
-            ("remote", "get-url", "origin"): "https://github.com/test/repo.git",
-            (
-                "worktree",
-                "list",
-                "--porcelain",
-            ): "worktree /main\nbranch refs/heads/main\n\nworktree /task\nbranch refs/heads/codex/task\n",
-            ("status", "--porcelain"): "",
-            ("status", "--porcelain", "--untracked-files=all"): "",
-            ("rev-parse", "HEAD"): "a" * 40,
-            ("merge-base", "--is-ancestor", "a" * 40, "HEAD"): "",
-        }[args]
+    def checkout_root(self, worktree):
+        return str(WORKTREE)
+
+    def checkout_branch(self, worktree):
+        return "codex/task"
+
+    def matches_repository(self, worktree, repository):
+        return repository == "test/repo"
+
+    def registration(self, worktree, branch):
+        return WorktreeRegistration(True, True)
+
+    def has_changes(self, worktree, *, all_untracked=False):
+        return False
+
+    def head(self, worktree):
+        return "a" * 40
+
+    def verify_ancestry(self, worktree, base):
+        assert worktree == WORKTREE and base == "a" * 40
 
     def version(self):
         return "codex-cli 0.161.0"
@@ -295,3 +301,90 @@ def test_resume_reconciliation_failure_prevents_second_launch(dispatch, damage):
         use_case.execute(replace(request, command="resume", session=SESSION))
     assert state.calls == before
     assert not state.locked
+
+
+@pytest.mark.parametrize(
+    "method,evidence,message",
+    [
+        ("checkout_root", "/other", "Worktree mismatch"),
+        ("checkout_branch", "codex/other", "Branch mismatch"),
+        ("matches_repository", False, "Repository mismatch"),
+        (
+            "registration",
+            WorktreeRegistration(False, False),
+            "Dedicated worktree not registered",
+        ),
+        (
+            "registration",
+            WorktreeRegistration(True, False),
+            "Dedicated worktree required",
+        ),
+        ("has_changes", True, "Start requires a clean worktree"),
+        ("head", "b" * 40, "Start requires exact base HEAD"),
+    ],
+)
+def test_semantic_assignment_evidence_refuses_before_effects(
+    dispatch, monkeypatch, method, evidence, message
+):
+    use_case, state, request = dispatch
+    monkeypatch.setattr(use_case.runtime, method, lambda *args, **kwargs: evidence)
+    with pytest.raises(Refusal, match=message):
+        use_case.execute(request)
+    assert not state.calls
+
+
+def test_assignment_checks_keep_order_and_resume_allows_changed_descendant(
+    dispatch, monkeypatch
+):
+    use_case, state, request = dispatch
+    calls = []
+    methods = [
+        "checkout_root",
+        "checkout_branch",
+        "matches_repository",
+        "registration",
+        "has_changes",
+        "head",
+        "verify_ancestry",
+    ]
+    for name in methods:
+        original = getattr(use_case.runtime, name)
+
+        def trace(*args, _name=name, _original=original, **kwargs):
+            calls.append(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(use_case.runtime, name, trace)
+    use_case.validate(request)
+    assert calls == methods
+    calls.clear()
+    state.auth.update(
+        operation="resume", session=SESSION, prior_invocation="run-000001"
+    )
+    # Resume requires ancestry, but does not require the clean exact starting HEAD.
+    monkeypatch.setattr(
+        use_case.runtime,
+        "has_changes",
+        lambda *args, **kwargs: pytest.fail("resume cleanliness check"),
+    )
+    monkeypatch.setattr(
+        use_case.runtime, "head", lambda *args: pytest.fail("resume exact HEAD check")
+    )
+    use_case.validate(replace(request, command="resume", session=SESSION))
+    assert calls == [*methods[:4], "verify_ancestry"]
+
+
+def test_failed_ancestry_refuses_but_unavailable_snapshot_remains_unknown(
+    dispatch, monkeypatch
+):
+    use_case, state, request = dispatch
+
+    def fail(*args, **kwargs):
+        raise Refusal("Git verification failed")
+
+    monkeypatch.setattr(use_case.runtime, "verify_ancestry", fail)
+    with pytest.raises(Refusal, match="Git verification failed"):
+        use_case.execute(request)
+    assert not state.calls
+    monkeypatch.setattr(use_case.runtime, "has_changes", fail)
+    assert use_case.worktree_evidence(WORKTREE) == {"head": None, "dirty": None}

@@ -40,8 +40,19 @@ def test_package_dependencies_and_application_has_no_concrete_io():
                 assert name.split(".")[0] not in concrete, (path, name)
         if layer == "application":
             for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    assert not any(
+                        token in node.value
+                        for token in (
+                            "--porcelain",
+                            "rev-parse",
+                            "refs/heads/",
+                            "github.com/",
+                        )
+                    ), path
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                     assert node.func.attr not in {
+                        "git",
                         "open",
                         "read_text",
                         "write_text",

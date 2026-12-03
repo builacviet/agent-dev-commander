@@ -37,38 +37,22 @@ class DispatchUseCase:
         ):
             raise Refusal("Invalid task branch")
         worktree = self.state.resolve_worktree(args.worktree)
-        if self.runtime.git(worktree, "rev-parse", "--show-toplevel") != str(worktree):
+        if self.runtime.checkout_root(worktree) != str(worktree):
             raise Refusal("Worktree mismatch")
-        if self.runtime.git(worktree, "branch", "--show-current") != args.branch:
+        if self.runtime.checkout_branch(worktree) != args.branch:
             raise Refusal("Branch mismatch")
-        remote = self.runtime.git(worktree, "remote", "get-url", "origin")
-        if remote not in (
-            f"https://github.com/{args.repository}.git",
-            f"https://github.com/{args.repository}",
-            f"git@github.com:{args.repository}.git",
-        ):
+        if not self.runtime.matches_repository(worktree, args.repository):
             raise Refusal("Repository mismatch")
-        listing = self.runtime.git(worktree, "worktree", "list", "--porcelain").split(
-            "\n\n"
-        )
-        if not any(
-            f"worktree {worktree}\n" in block + "\n"
-            and f"branch refs/heads/{args.branch}" in block
-            for block in listing
-        ):
+        registration = self.runtime.registration(worktree, args.branch)
+        if not registration.registered:
             raise Refusal("Dedicated worktree not registered")
-        if len(listing) < 2 or listing[0].splitlines()[0] == f"worktree {worktree}":
+        if not registration.dedicated:
             raise Refusal("Dedicated worktree required")
-        if args.command == "start" and self.runtime.git(
-            worktree, "status", "--porcelain"
-        ):
+        if args.command == "start" and self.runtime.has_changes(worktree):
             raise Refusal("Start requires a clean worktree")
-        if (
-            args.command == "start"
-            and self.runtime.git(worktree, "rev-parse", "HEAD") != args.base
-        ):
+        if args.command == "start" and self.runtime.head(worktree) != args.base:
             raise Refusal("Start requires exact base HEAD")
-        self.runtime.git(worktree, "merge-base", "--is-ancestor", args.base, "HEAD")
+        self.runtime.verify_ancestry(worktree, args.base)
         record = self.state.read_json(Path(args.authorization))
         expected = {
             "task": args.task,
@@ -121,12 +105,8 @@ class DispatchUseCase:
     def worktree_evidence(self, worktree: Path) -> dict:
         try:
             return {
-                "head": self.runtime.git(worktree, "rev-parse", "HEAD"),
-                "dirty": bool(
-                    self.runtime.git(
-                        worktree, "status", "--porcelain", "--untracked-files=all"
-                    )
-                ),
+                "head": self.runtime.head(worktree),
+                "dirty": self.runtime.has_changes(worktree, all_untracked=True),
             }
         except Refusal:
             return {"head": None, "dirty": None}
