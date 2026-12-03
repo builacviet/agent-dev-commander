@@ -48,7 +48,7 @@ import json, os, sys, time
 if sys.argv[1:] == ["--version"]:
  print("codex-cli 0.161.0"); sys.exit()
 with open(os.environ["CAPTURE"], "a") as f:
- f.write(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read()}) + "\\n")
+ f.write(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read(), "automation_keys": [key for key in os.environ if key.startswith(("GITHUB_AUTOMATION_", "NOTION_AUTOMATION_"))]}) + "\\n")
 print(json.dumps({"type":"thread.started", "thread_id":"11111111-1111-1111-1111-111111111111"}), flush=True)
 print(json.dumps({"type":"turn.started"}), flush=True)
 print(json.dumps({"type":"item.started"}), flush=True)
@@ -495,3 +495,64 @@ def test_change_evidence_clean_dirty_resume_and_commit(setup):
     status = json.loads(dispatch(setup, "status", "--task", "TASK-1").stdout)
     assert status["change_evidence"] == "changed"
     assert call("git", "status", "--porcelain", cwd=setup["work"]).stdout == ""
+
+
+def test_automation_environment_removed_from_child(setup):
+    setup["env"].update(
+        {
+            "GITHUB_AUTOMATION_APP_ID": "synthetic-id",
+            "NOTION_AUTOMATION_TOKEN": "synthetic-not-a-real-token",
+        }
+    )
+    result = dispatch(setup, "start", *setup["opts"])
+    assert result.returncode == 0
+    captured = json.loads((setup["tmp"] / "capture").read_text())
+    assert captured["automation_keys"] == []
+    assert json.loads(result.stdout)["ci_handoff"] == "DISABLED"
+
+
+def test_handoff_runs_after_outcome_and_locks_release(setup, monkeypatch, capsys):
+    from scripts import ci_handoff_api, codex_dispatch
+
+    handoff_auth = setup["tmp"] / "handoff-auth.json"
+    handoff_auth.write_text(json.dumps({"approved": True}))
+    for key, value in setup["env"].items():
+        monkeypatch.setenv(key, value)
+    import fcntl
+
+    def verify(authority, run):
+        assert authority == {"approved": True}
+        assert json.loads((run / "outcome.json").read_text())["exit_code"] == 0
+        for path in (run.parent / "lock", run.parent.parent / "registry.lock"):
+            with path.open("a+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return "CI_PENDING"
+
+    monkeypatch.setattr(ci_handoff_api, "run_authorized", verify)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SCRIPT),
+            "start",
+            *setup["opts"],
+            "--ci-handoff-authorization",
+            str(handoff_auth),
+        ],
+    )
+    assert codex_dispatch.main() == 0
+    assert json.loads(capsys.readouterr().out)["ci_handoff"] == "CI_PENDING"
+
+
+def test_handoff_failure_preserves_codex_return_semantics(setup):
+    auth = setup["tmp"] / "handoff-auth.json"
+    auth.write_text(json.dumps({"approved": True}))
+    result = dispatch(
+        setup, "start", *setup["opts"], "--ci-handoff-authorization", str(auth)
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["ci_handoff"] == "RECONCILE_REQUIRED"
+    assert (
+        json.loads(dispatch(setup, "status", "--task", "TASK-1").stdout)["exit_code"]
+        == 0
+    )

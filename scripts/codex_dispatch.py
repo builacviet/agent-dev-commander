@@ -399,6 +399,38 @@ def telemetry(runs: list[tuple[Path, dict]]) -> dict:
     }
 
 
+def coder_environment() -> dict[str, str]:
+    """Keep Automation configuration out of the child; mounts remain readable."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("GITHUB_AUTOMATION_", "NOTION_AUTOMATION_"))
+    }
+
+
+def post_exit_handoff(authority: dict | None, run: Path) -> str:
+    if authority is None:
+        return "DISABLED"
+    try:
+        if __package__:
+            from .ci_handoff_api import run_authorized
+        else:
+            from ci_handoff_api import run_authorized
+        return run_authorized(authority, run)
+    except (
+        RuntimeError,
+        Refusal,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        ImportError,
+    ):
+        # A handoff failure never changes the existing Codex return semantics.
+        # Preserve its journal and require explicit reconciliation; no retries.
+        return "RECONCILE_REQUIRED"
+
+
 def main() -> int:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -418,6 +450,7 @@ def main() -> int:
                 "authorization",
             ):
                 p.add_argument("--" + flag, required=True)
+            p.add_argument("--ci-handoff-authorization")
             p.add_argument("--network", required=True, choices=("true", "false"))
         if name == "resume":
             p.add_argument("--session", required=True)
@@ -454,6 +487,11 @@ def main() -> int:
                 )
             )
             return 0
+        handoff_authority = (
+            read_json(Path(args.ci_handoff_authorization))
+            if args.ci_handoff_authorization
+            else None
+        )
         worktree, authority = validate(args)
         root = state_root(worktree)
         task_dir = root / args.task
@@ -534,6 +572,7 @@ def main() -> int:
                 ["codex", "--version"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
+                env=coder_environment(),
                 text=True,
                 check=False,
             )
@@ -596,6 +635,7 @@ def main() -> int:
                 process = subprocess.Popen(
                     argv,
                     cwd=worktree,
+                    env=coder_environment(),
                     stdin=subprocess.DEVNULL,
                     stdout=out,
                     stderr=err,
@@ -619,9 +659,11 @@ def main() -> int:
                     "worktree_after": worktree_evidence(worktree),
                 },
             )
+        handoff_status = post_exit_handoff(handoff_authority, run)
         print(
             json.dumps(
                 {
+                    "ci_handoff": handoff_status,
                     "task": args.task,
                     "state": inspect(run)["state"],
                     "change_evidence": inspect(run)["change_evidence"],

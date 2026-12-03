@@ -54,3 +54,20 @@ On a status check, inspect the same session/event log, process and exit code, Gi
 Required Coder handoff, exact push and PR merge-ref CI, independent TL review and Owner-only merge remain unchanged. No new grants, runtime stages or automatic dispatch are introduced by this runbook. Record reviewer mode, actual approval outcome, and whether manual intervention was required.
 
 Incident: R2-CLEAN-07C3C6C, 2026-11-30 — initial process waited on stdin with no thread or source edits; closing stdin yielded actual startup events. [Task record](https://app.notion.com/p/422f92014abd81318ee8d69aa642a5b2).
+
+## 6. PERF-05 optional CI handoff (live activation disabled)
+
+`start` and `resume` accept `--ci-handoff-authorization PATH` for a separate,
+explicit operator-approved task/PR/invocation contract. After Codex exits and the
+existing outcome is durable, execution locks are released before one serialized
+handoff observation. Codex return semantics and read-only `status` are preserved.
+No flag means `ci_handoff: DISABLED`. This increment refuses live activation,
+returning `RECONCILE_REQUIRED` for opt-in without using Automation credentials or
+APIs. All current Coder CI handoff requirements still apply to this implementation
+PR. See the [CI handoff runbook](ci-handoff.md) for the record schema, exact job-log
+provenance, partial-effect reconciliation, separate identities and pending pilot.
+
+Automation configuration is removed from the Codex version-probe and execution
+child environments. Same-UID/read-only mounted files remain readable; this is not
+credential isolation. No live deployment, sandbox change, instruction migration
+or automatic blocker/resume behavior is authorized by this optional flag.

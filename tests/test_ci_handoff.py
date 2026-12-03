@@ -77,6 +77,7 @@ def pr(assignment):
         state="open",
         draft=True,
         changed_paths=("src/example.py",),
+        approved_changed_paths=("src/example.py",),
         diff_complete=True,
         task=assignment.task,
         notion_page=assignment.notion_page,
@@ -166,7 +167,7 @@ def test_both_exact_events_are_required(candidate, pr, runs):
         {"creator_id": 1},
         {"draft": False},
         {"head_repository": "fork/agent-workflow"},
-        {"base_sha": "d" * 40},
+        {"base_sha": "invalid"},
         {"state": "closed"},
         {"diff_complete": False},
         {"changed_paths": ("src/unapproved.py",)},
@@ -251,3 +252,16 @@ def test_commander_uses_its_own_required_jobs(assignment, inspection, pr):
     pr = replace(pr, repository=repo, head_repository=repo)
     runs = run_for(assignment, "push", HEAD), run_for(assignment, "pull_request", MERGE)
     assert evaluate_ci(candidate, pr, runs).verdict is Verdict.PASS
+
+
+def test_moving_main_still_requires_complete_approved_scope(candidate, pr, runs):
+    moved = replace(pr, base_sha="d" * 40)
+    assert evaluate_ci(candidate, moved, runs).verdict is Verdict.PASS
+    with pytest.raises(Reconcile, match="explicit approved paths"):
+        evaluate_ci(candidate, replace(moved, approved_changed_paths=("extra",)), runs)
+
+
+def test_checkpoint_launch_base_does_not_replace_scope_base(assignment, inspection):
+    assignment = replace(assignment, launch_base="d" * 40)
+    inspection["metadata"]["base"] = assignment.launch_base
+    assert candidate_from_dispatch(assignment, inspection).assignment.base == BASE

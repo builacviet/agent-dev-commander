@@ -50,6 +50,7 @@ class Assignment:
     invocation: str
     notion_page: str
     allowed_paths: frozenset[str]
+    launch_base: str | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,7 @@ class Publication:
     local_verification: str
     self_review_recorded: bool
     blockers: tuple[str, ...]
+    approved_changed_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -135,7 +137,13 @@ def candidate_from_dispatch(assignment: Assignment, inspection: dict) -> Candida
         or not is_sha(assignment.base)
         or not assignment.branch.startswith("codex/")
         or not assignment.allowed_paths
-        or not assignment.notion_page
+        or not re.fullmatch(r"[0-9a-f]{32}", assignment.notion_page)
+        or (assignment.launch_base is not None and not is_sha(assignment.launch_base))
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}", assignment.task)
+        or any(
+            path.startswith(("/", ".git/")) or ".." in path.split("/") or "\\" in path
+            for path in assignment.allowed_paths
+        )
         or not re.fullmatch(r"run-[0-9]{6}", assignment.invocation)
     ):
         raise Reconcile("Invalid or incomplete assignment")
@@ -146,7 +154,7 @@ def candidate_from_dispatch(assignment: Assignment, inspection: dict) -> Candida
     expected = {
         "task": assignment.task,
         "repository": assignment.repository,
-        "base": assignment.base,
+        "base": assignment.launch_base or assignment.base,
         "branch": assignment.branch,
         "invocation": assignment.invocation,
     }
@@ -194,7 +202,7 @@ def verify_publication(candidate: Candidate, pr: Publication) -> None:
         or pr.creator_id != CODER_BOT_ID
         or pr.branch != assignment.branch
         or pr.base_branch != "main"
-        or pr.base_sha != assignment.base
+        or not is_sha(pr.base_sha)
         or pr.head != candidate.head
         or pr.state != "open"
         or pr.draft is not True
@@ -205,6 +213,8 @@ def verify_publication(candidate: Candidate, pr: Publication) -> None:
         or not pr.changed_paths
         or len(set(pr.changed_paths)) != len(pr.changed_paths)
         or not set(pr.changed_paths).issubset(assignment.allowed_paths)
+        or not pr.approved_changed_paths
+        or not set(pr.approved_changed_paths).issubset(assignment.allowed_paths)
     ):
         raise Reconcile("Complete diff is not within the explicit approved paths")
     if (
@@ -291,6 +301,10 @@ def evaluate_ci(
     if push is None or merge is None:
         return Decision(
             Verdict.PENDING, "Both required workflow events are not available"
+        )
+    if push.status != "completed" or merge.status != "completed":
+        return Decision(
+            Verdict.PENDING, "Required workflow events are not terminal", (push, merge)
         )
     if push.pr_number is not None or merge.pr_number != pr.number:
         raise Reconcile("Workflow event is not associated with the expected PR")
