@@ -41,8 +41,7 @@ class DispatchUseCase:
         self.runner = runner
         self.state = state
 
-    def execute(self, request: DispatchRequest) -> DispatchResult:
-        ...
+    def execute(self, request: DispatchRequest) -> DispatchResult: ...
 ```
 
 Define genuine I/O ports near the consuming feature. Ports describe application needs, not technology. Use a Protocol only at an actual substitution boundary. Keep pure policies as functions where clearer. Prefer immutable typed dataclasses for boundary data and plain collections for local data. Do not pass argparse namespaces, HTTP responses or raw provider payloads through application contracts.
