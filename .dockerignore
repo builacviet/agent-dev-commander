@@ -5,3 +5,5 @@
 scripts/*
 !scripts/commander_monitor.py
 !scripts/codex_dispatch.py
+!scripts/ci_handoff.py
+!scripts/ci_handoff_api.py
