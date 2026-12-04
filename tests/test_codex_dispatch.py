@@ -8,6 +8,20 @@ from pathlib import Path
 
 import pytest
 
+from commander.application.dispatch.telemetry import summarize_usage
+from commander.infrastructure.dispatch.invocation_reader import invocation_evidence
+from commander.interfaces.cli.dispatch import usage_response
+
+
+def telemetry(runs):
+    return usage_response(
+        summarize_usage(
+            tuple(invocation_evidence(run.name, result) for run, result in runs)
+        ),
+        {run.name: result for run, result in runs},
+    )
+
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "codex_dispatch.py"
 
 
@@ -324,11 +338,6 @@ def test_state_in_git_tree_is_rejected_before_creation(setup):
 
 
 def test_usage_weighted_missing_zero_unknown_and_incomplete():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("dispatch", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     meta = {"model": "m", "effort": "medium"}
     runs = [
         (
@@ -369,14 +378,14 @@ def test_usage_weighted_missing_zero_unknown_and_incomplete():
             },
         ),
     ]
-    result = module.telemetry(runs)
+    result = telemetry(runs)
     assert result["total"]["input_tokens"] == 400
     assert result["total"]["cache_hit_percent"] == 20
     assert result["total"]["uncached_input_tokens"] == 320
     assert result["total"]["output_tokens"] == 30
     assert result["total"]["cache_write_input_tokens"] is None
     assert result["turns"][0]["unknown_fields_present"]
-    zero = module.telemetry(
+    zero = telemetry(
         [
             (
                 Path("run"),
@@ -395,7 +404,7 @@ def test_usage_weighted_missing_zero_unknown_and_incomplete():
     )
     assert zero["total"]["input_tokens"] == 0
     assert zero["total"]["cache_hit_percent"] is None
-    failed = module.telemetry(
+    failed = telemetry(
         [
             (
                 Path("run"),
@@ -409,7 +418,7 @@ def test_usage_weighted_missing_zero_unknown_and_incomplete():
     )
     assert failed["turns"][0]["outcome"] == "turn.failed"
     assert failed["total"]["input_tokens"] is None
-    incomplete = module.telemetry(
+    incomplete = telemetry(
         [*runs, (Path("run-3"), {"metadata": meta, "malformed": True, "events": []})]
     )
     assert incomplete["total"]["input_tokens"] is None
@@ -465,11 +474,6 @@ def test_resume_authorization_is_bound_to_prior_invocation(setup):
 
 
 def test_invalid_usage_relationships_do_not_get_masked():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("dispatch_usage", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     meta = {"model": "m", "effort": "medium"}
     runs = [
         (
@@ -497,7 +501,7 @@ def test_invalid_usage_relationships_do_not_get_masked():
             ]
         )
     ]
-    result = module.telemetry(runs)
+    result = telemetry(runs)
     assert result["total"]["input_tokens"] == 400
     assert result["total"]["cached_input_tokens"] is None
     assert result["total"]["cache_hit_percent"] is None
@@ -763,3 +767,60 @@ def test_preflight_matches_approved_base_without_lifecycle_effects(setup, case):
         assert result.returncode == 1
         assert not (setup["home"] / ".local/state/commander-dispatch").exists()
         assert not (setup["tmp"] / "capture").exists()
+
+
+def test_inherited_locks_survive_dispatcher_crash_and_require_reconciliation(setup):
+    import time
+
+    setup["env"]["DELAY"] = "1"
+    parent = subprocess.Popen(
+        [sys.executable, str(SCRIPT), "start", *setup["opts"]],
+        env=setup["env"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    run = setup["home"] / ".local/state/commander-dispatch/TASK-1/run-000001"
+    try:
+        deadline = time.monotonic() + 5
+        while (
+            not (run / "events.jsonl").exists()
+            or "item.started" not in (run / "events.jsonl").read_text()
+        ):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        parent.kill()
+        parent.wait(timeout=5)
+        refused = dispatch(setup, "start", *setup["opts"])
+        assert "Another task invocation is active" in refused.stderr
+        status = dispatch(setup, "status", "--task", "TASK-1")
+        assert json.loads(status.stdout)["state"] == "RUNNING"
+        time.sleep(2.2)
+        assert not (run / "outcome.json").exists()
+        record = setup["record"]
+        record.update(
+            operation="resume",
+            session="11111111-1111-1111-1111-111111111111",
+            prior_invocation="run-000001",
+        )
+        setup["auth"].write_text(json.dumps(record))
+        resumed = dispatch(
+            setup, "resume", *setup["opts"], "--session", record["session"]
+        )
+        assert "manual reconciliation" in resumed.stderr
+        assert not (run.parent / "run-000002").exists()
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+        parent.communicate(timeout=5)
+
+
+def test_cross_task_worktree_reuse_is_refused_before_second_journal(setup):
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 0
+    setup["record"]["task"] = "TASK-2"
+    setup["auth"].write_text(json.dumps(setup["record"]))
+    opts = list(setup["opts"])
+    opts[opts.index("--task") + 1] = "TASK-2"
+    result = dispatch(setup, "start", *opts)
+    assert "Worktree belongs to another task" in result.stderr
+    root = setup["home"] / ".local/state/commander-dispatch/TASK-2"
+    assert not list(root.glob("run-*"))
