@@ -6,7 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        CODEX_VERSION: "0.161.0"
+        CODEX_VERSION: "0.174.0"
         DESKTOP_COMMANDER_VERSION: "0.3.4"
 
     image: agent-dev-commander:0.1.0

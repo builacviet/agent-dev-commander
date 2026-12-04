@@ -9,7 +9,7 @@ Commander provides deterministic tooling for manual repository DEVELOPMENT: an o
 ## Current environment
 
 - Docker Compose project: `agent-development`; service/container: `commander` / `agent-dev-commander`.
-- Node 22 base image, Codex CLI 0.161.0, Desktop Commander 0.3.4, Python 3.11 in the current Debian base. See Dockerfile for versions. Merged PR #6 provisions pytest 9.2.0 and Ruff 0.17.0 in `/opt/commander-venv` and puts that environment on PATH. Existing containers need a rebuild/recreate to receive this toolchain.
+- Node 22 base image, Codex CLI 0.174.0, Desktop Commander 0.3.4, Python 3.11 in the current Debian base. See Dockerfile for versions. Merged PR #6 provisions pytest 9.2.0 and Ruff 0.17.0 in `/opt/commander-venv` and puts that environment on PATH. Existing containers need a rebuild/recreate to receive this toolchain.
 - Named `agent-dev-workspace` volume at `/workspace`; `agent-dev-codex-state` at `/home/node/.codex`. The entrypoint clones the configured repository only if absent and preserves existing checkout/branch otherwise. Never delete these volumes to resolve an ordinary task conflict.
 - Current Compose defaults to `builacviet/agent-workflow`, branch `main`, and read-only skill mounts configured with `CODEX_SKILLS_DIR`. The example path is host-specific; do not commit secrets.
 

@@ -537,7 +537,7 @@ def main() -> int:
                 text=True,
                 check=False,
             )
-            if version.returncode or version.stdout.strip() != "codex-cli 0.161.0":
+            if version.returncode or version.stdout.strip() != "codex-cli 0.174.0":
                 raise Refusal("Codex CLI version unavailable or mismatched")
             prompt = Path(args.prompt).read_text(encoding="utf-8")
             if (

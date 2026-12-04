@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -46,7 +47,7 @@ def setup(tmp_path):
     fake.write_text("""#!/usr/bin/env python3
 import json, os, sys, time
 if sys.argv[1:] == ["--version"]:
- print("codex-cli 0.161.0"); sys.exit()
+ print(os.environ.get("VERSION", "codex-cli 0.174.0")); sys.exit(int(os.environ.get("VERSION_RC", "0")))
 with open(os.environ["CAPTURE"], "a") as f:
  f.write(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read()}) + "\\n")
 print(json.dumps({"type":"thread.started", "thread_id":"11111111-1111-1111-1111-111111111111"}), flush=True)
@@ -123,6 +124,41 @@ def dispatch(fixture, *args):
     return call(sys.executable, str(SCRIPT), *args, env=fixture["env"])
 
 
+@pytest.mark.parametrize(
+    ("version", "returncode"),
+    [
+        ("codex-cli 0.161.0", "0"),
+        ("codex-cli 0.175.0", "0"),
+        ("codex-cli 0.174.0-preview", "0"),
+        ("", "0"),
+        ("codex-cli 0.174.0", "1"),
+        (None, None),
+    ],
+    ids=["old", "unexpected", "preview", "empty", "failed", "missing"],
+)
+def test_version_refuses_before_model_process_or_run_evidence(
+    setup, version, returncode
+):
+    if version is None:
+        bindir = setup["tmp"] / "bin"
+        (bindir / "codex").unlink()
+        (bindir / "git").symlink_to(shutil.which("git"))
+        setup["env"]["PATH"] = str(bindir)
+    else:
+        setup["env"].update(VERSION=version, VERSION_RC=returncode)
+    result = dispatch(setup, "start", *setup["opts"])
+    assert result.returncode == 1
+    expected = (
+        "local operation failed"
+        if version is None
+        else "Codex CLI version unavailable or mismatched"
+    )
+    assert expected in result.stderr
+    assert not (setup["tmp"] / "capture").exists()
+    root = setup["home"] / ".local/state/commander-dispatch/TASK-1"
+    assert not list(root.glob("run-*"))
+
+
 def test_start_resume_argv_logs_and_status(setup):
     r = dispatch(setup, "start", *setup["opts"])
     assert r.returncode == 0, r.stderr
@@ -176,6 +212,9 @@ def test_start_resume_argv_logs_and_status(setup):
     assert status["usage"]["total"]["input_tokens"] is None
     assert status["usage"]["ambiguous_duplicate_records"]
     root = setup["home"] / ".local/state/commander-dispatch/TASK-1"
+    for name in ("run-000001", "run-000002"):
+        metadata = json.loads((root / name / "invocation.json").read_text())
+        assert metadata["codex_version"] == "codex-cli 0.174.0"
     assert (root / "run-000001/prompt.txt").read_text() == "Do the approved task"
     assert (root / "run-000002/events.jsonl").exists()
     assert root.stat().st_mode & 0o077 == 0
