@@ -831,7 +831,10 @@ def test_cross_task_worktree_reuse_is_refused_before_second_journal(setup):
 def test_direct_lifecycle_keeps_private_records_and_child_permissions(
     setup, operation, exit_code
 ):
-    from scripts import commander_monitor as monitor
+    from commander.application.monitor.queries import DetailRequest
+    from commander.composition.monitor_deps import monitor_queries
+    from commander.infrastructure.monitor.reader import final_message
+    from commander.interfaces.monitor.http import detail_response
 
     # Replace the final file like a child performing an atomic write: a private
     # precreated final.txt alone would not establish the child's creation mask.
@@ -899,7 +902,9 @@ print(json.dumps(asdict(result)))
         assert path.stat().st_mode & 0o777 == 0o600, path.name
     for directory in (root, run.parent, run):
         assert directory.stat().st_mode & 0o777 == 0o700
-    detail = monitor.detail(root, "TASK-1", run.name)
+    detail = detail_response(
+        monitor_queries(root).detail.execute(DetailRequest("TASK-1", run.name))
+    )
     assert detail["exit_code"] == exit_code
     assert detail["state"] == "Stopped - reconcile"
-    assert monitor.final_message(run) == "private final"
+    assert final_message(run) == "private final"

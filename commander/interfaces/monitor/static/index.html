@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commander Monitor</title>
+<link rel="stylesheet" href="/monitor.css"><h1>Commander Monitor</h1>
+<label for="run">Execution history</label><select id="run"></select>
+<p id="summary">Loading…</p>
+<label for="view">Log view</label>
+<select id="view"><option value="activity">Activity</option><option value="events">Events</option></select>
+<small>Latest 150 activity entries / events from the bounded log tail. Polls every 2 seconds.
+Internal only: log text may contain sensitive data despite basic masking.
+Token usage is not quota. Task success requires independent review.</small>
+<div id="log"></div><script src="/monitor.js" integrity="sha256-EAWTIzn5gvucnnxc0ea/DagJ3a7uxigH87UtfaphEGw="></script></html>

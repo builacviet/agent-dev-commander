@@ -6,7 +6,42 @@ from http.server import HTTPServer
 
 import pytest
 
-from scripts import commander_monitor as monitor
+from commander.application.monitor.queries import ACTIVITY_LIMIT, DetailRequest
+from commander.application.monitor.queries import activity_rows as typed_activity_rows
+from commander.composition.monitor_deps import monitor_queries
+from commander.infrastructure.monitor import reader as monitor
+from commander.interfaces.monitor.http import (
+    ASSETS,
+    bind_address,
+    detail_response,
+    metadata_response,
+)
+from commander.interfaces.monitor.http import handler as http_handler
+
+
+def history(root):
+    return [metadata_response(row) for row in monitor_queries(root).history.execute()]
+
+
+def detail(root, task, run, *, activity=False):
+    return detail_response(
+        monitor_queries(root).detail.execute(DetailRequest(task, run, activity))
+    )
+
+
+def handler(root):
+    return http_handler(monitor_queries(root))
+
+
+def activity_rows(events):
+    from dataclasses import asdict
+
+    return [
+        {k: v for k, v in asdict(row).items() if v is not None}
+        for row in typed_activity_rows(
+            tuple(monitor.normalize_event(e) for e in events)
+        )
+    ]
 
 
 @pytest.fixture
@@ -65,15 +100,15 @@ def registry(tmp_path):
 
 def test_history_and_detail(registry):
     root, run = registry
-    assert monitor.history(root)[0]["task"] == "TASK-1"
-    data = monitor.detail(root, "TASK-1", run.name)
+    assert history(root)[0]["task"] == "TASK-1"
+    data = detail(root, "TASK-1", run.name)
     assert data["state"] == "Stopped - reconcile"
     assert data["duration_seconds"] == 60
     assert data["tool_starts"] == 1
     assert data["usage"]["uncached_input_tokens"] == 20
     assert data["usage"]["cache_hit_percent"] == 80
     assert "SECRET_CANARY" not in json.dumps(data)
-    assert "SECRET_CANARY" not in json.dumps(monitor.history(root))
+    assert "SECRET_CANARY" not in json.dumps(history(root))
 
 
 def test_partial_log_and_live_evidence(registry, monkeypatch):
@@ -85,7 +120,7 @@ def test_partial_log_and_live_evidence(registry, monkeypatch):
     process.write_text(json.dumps({"pid": os.getpid(), "starttime": "123"}))
     process.chmod(0o600)
     monkeypatch.setattr(monitor, "process_identity", lambda _: "123")
-    data = monitor.detail(root, "TASK-1", run.name)
+    data = detail(root, "TASK-1", run.name)
     assert data["partial"]
     assert data["state"] == "Process active (not reconciled)"
     assert data["usage"]["input_tokens"] is None
@@ -94,7 +129,7 @@ def test_partial_log_and_live_evidence(registry, monkeypatch):
 def test_truncated_log_is_not_complete_telemetry(registry, monkeypatch):
     root, run = registry
     monkeypatch.setattr(monitor, "LOG_LIMIT", 160)
-    data = monitor.detail(root, "TASK-1", run.name)
+    data = detail(root, "TASK-1", run.name)
     assert data["partial"]
     assert data["usage"]["input_tokens"] is None
 
@@ -102,22 +137,22 @@ def test_truncated_log_is_not_complete_telemetry(registry, monkeypatch):
 def test_unsafe_records_and_selections(registry, tmp_path):
     root, run = registry
     with pytest.raises(ValueError):
-        monitor.detail(root, "..", run.name)
+        detail(root, "..", run.name)
     target = tmp_path / "secret"
     target.write_text("SECRET_CANARY")
     target.chmod(0o600)
     (run / "events.jsonl").unlink()
     (run / "events.jsonl").symlink_to(target)
-    data = monitor.detail(root, "TASK-1", run.name)
+    data = detail(root, "TASK-1", run.name)
     assert data["partial"]
     assert not data["events"]
     (run / "invocation.json").chmod(0o644)
-    assert monitor.history(root) == []
+    assert history(root) == []
 
 
 def test_http_read_only_and_host_validation(registry):
     root, run = registry
-    with HTTPServer(("127.0.0.1", 0), monitor.handler(root)) as server:
+    with HTTPServer(("127.0.0.1", 0), handler(root)) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
@@ -145,8 +180,8 @@ def test_http_read_only_and_host_validation(registry):
 
 
 def test_container_bind_requires_explicit_opt_in():
-    assert monitor.bind_address(False) == "127.0.0.1"
-    assert monitor.bind_address(True) == "0.0.0.0"
+    assert bind_address(False) == "127.0.0.1"
+    assert bind_address(True) == "0.0.0.0"
 
 
 def test_terminal_evidence_wins_over_reused_pid(registry, monkeypatch):
@@ -155,7 +190,7 @@ def test_terminal_evidence_wins_over_reused_pid(registry, monkeypatch):
     process.write_text(json.dumps({"pid": os.getpid(), "starttime": "123"}))
     process.chmod(0o600)
     monkeypatch.setattr(monitor, "process_identity", lambda _: "123")
-    assert monitor.detail(root, "TASK-1", run.name)["state"] == "Stopped - reconcile"
+    assert detail(root, "TASK-1", run.name)["state"] == "Stopped - reconcile"
 
 
 def test_remote_entrypoint_requires_private_registry(tmp_path):
@@ -241,7 +276,7 @@ def test_activity_snapshots_and_final(registry):
     final = run / "final.txt"
     final.write_text("Finished\n")
     final.chmod(0o600)
-    data = monitor.detail(root, "TASK-1", run.name, activity=True)
+    data = detail(root, "TASK-1", run.name, activity=True)
     rows = data["activity"]
     assert [row["kind"] for row in rows] == [
         "event",
@@ -262,7 +297,7 @@ def test_activity_snapshots_and_final(registry):
     assert rows[4]["text"] == "Finished"
     for canary in ("SECRET_CANARY", "PRIVATE_REASONING_CANARY", "PRIVATE_MCP_CANARY"):
         assert canary not in json.dumps(data)
-    assert "activity" not in monitor.detail(root, "TASK-1", run.name)
+    assert "activity" not in detail(root, "TASK-1", run.name)
 
 
 def test_activity_final_is_private_and_bounded(registry, tmp_path):
@@ -272,7 +307,7 @@ def test_activity_final_is_private_and_bounded(registry, tmp_path):
     outside.chmod(0o600)
     final = run / "final.txt"
     final.symlink_to(outside)
-    data = monitor.detail(root, "TASK-1", run.name, activity=True)
+    data = detail(root, "TASK-1", run.name, activity=True)
     assert "OUTSIDE_CANARY" not in json.dumps(data)
     final.unlink()
     final.write_text("Z" * (monitor.TEXT_LIMIT + 1))
@@ -288,22 +323,22 @@ def test_activity_bounds_and_common_masking():
     for secret in (token, "TEST_VALUE", "SYNTHETIC_BEARER", "SYNTHETIC_PEM"):
         assert secret not in shown
     assert "<svg onload=alert(1)>" in shown
-    assert ".textContent =" in monitor.SCRIPT
-    assert "innerHTML" not in monitor.SCRIPT
+    assert ".textContent =" in ASSETS["/monitor.js"][0].decode()
+    assert "innerHTML" not in ASSETS["/monitor.js"][0].decode()
     assert monitor.display_text("a" * 100, 10) == "a" * 10 + "\n… [display truncated]"
-    rows = monitor.activity_rows(
+    rows = activity_rows(
         [
             event("item.completed", "agent_message", str(i), text=str(i))
-            for i in range(monitor.ACTIVITY_LIMIT + 10)
+            for i in range(ACTIVITY_LIMIT + 10)
         ]
     )
-    assert len(rows) == monitor.ACTIVITY_LIMIT
+    assert len(rows) == ACTIVITY_LIMIT
     assert rows[0]["text"] == "10"
 
 
 def test_activity_http_explicit_view(registry):
     root, run = registry
-    with HTTPServer(("127.0.0.1", 0), monitor.handler(root)) as server:
+    with HTTPServer(("127.0.0.1", 0), handler(root)) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         connection = HTTPConnection("127.0.0.1", server.server_port, timeout=3)

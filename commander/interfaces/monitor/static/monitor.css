@@ -1,0 +1,11 @@
+
+body{font:15px system-ui;background:#101820;color:#e2e8f0;max-width:1000px;
+margin:32px auto;padding:0 18px}select{width:100%;padding:10px;font:inherit}
+#summary{line-height:1.8;padding:16px 0}#log{white-space:pre-wrap;overflow-wrap:anywhere;
+overflow:auto;height:60vh;background:#080d13;padding:18px;border-radius:8px;
+font:13px/1.55 ui-monospace,Consolas,monospace}
+#view{width:auto;margin:8px 0}.entry{padding:8px 0;border-bottom:1px solid #1e293b}
+.label{font-size:11px;font-weight:bold;color:#94a3b8}.agent .label{color:#93c5fd}
+.command .label{color:#7dd3fc}.command-output{color:#cbd5e1;margin-top:6px}
+.file .label{color:#fcd34d}.final .label{color:#86efac}
+.notice{color:#fcd34d;padding-bottom:8px}small{color:#94a3b8}
