@@ -1,6 +1,6 @@
 # Agent Dev Commander
 
-Independent development environment for Tech Lead planning and Codex implementation. It is not the Agent Workflow product runtime. The current repository provides the container environment and an operator-driven DEVELOPMENT route through Desktop Commander Remote and Codex CLI. A real non-interactive resume through commit, push, Draft PR and hosted CI has been verified. A standalone automated scheduler, independent verification/custody and durable orchestration recovery remain unimplemented.
+Independent development environment for Tech Lead planning and Codex implementation across multiple repositories. It is not the Agent Workflow product runtime. The current repository provides the container environment and an operator-driven DEVELOPMENT route through Desktop Commander Remote and Codex CLI. A real non-interactive resume through commit, push, Draft PR and hosted CI has been verified. A standalone automated scheduler, independent verification/custody and durable orchestration recovery remain unimplemented.
 
 ## Project overview and development entry points
 
