@@ -33,3 +33,17 @@ scripts/*
 !commander/interfaces/cli/assignment.py
 !commander/application/dispatch/execution.py
 !commander/infrastructure/dispatch/execution.py
+!commander/application/monitor/
+!commander/infrastructure/monitor/
+!commander/interfaces/monitor/
+!commander/interfaces/monitor/static/
+!commander/application/monitor/queries.py
+!commander/application/monitor/__init__.py
+!commander/interfaces/monitor/__init__.py
+!commander/interfaces/monitor/http.py
+!commander/infrastructure/monitor/reader.py
+!commander/infrastructure/monitor/__init__.py
+!commander/composition/monitor_deps.py
+!commander/interfaces/monitor/static/index.html
+!commander/interfaces/monitor/static/monitor.css
+!commander/interfaces/monitor/static/monitor.js
