@@ -4,11 +4,11 @@ Repository: `builacviet/agent-dev-commander`. For a new or replacement TL with n
 
 ## Mandatory reading
 
-Start at [AGENTS.md](../../AGENTS.md), [README](../../README.md) for project purpose, then this role, [architecture](../architecture.md), [engineering standards](../conventions/engineering-standards.md) and the [Notion Operating Guide](https://app.notion.com/p/418f92014abd815facdfd7642941e019) for its task template and Notion-specific rules. Read relevant Commander runbooks and templates only at the step that needs them. Reuse verified unchanged context; do not preload the Coder role, historical decisions or INDEX.
+Start at [AGENTS.md](../../AGENTS.md), [README](../../README.md) for project purpose, then this role, [architecture](../architecture.md), [engineering standards](../conventions/engineering-standards.md) and the [task contract template](../templates/agent-task-contract.md) when defining or revising a task. Read relevant Commander runbooks and templates only at the step that needs them. Reuse verified unchanged context; do not preload the Coder role, historical decisions or INDEX.
 
 ## 1. Authority and sources of truth
 
-Follow AGENTS.md for scope, authority, identity, language and security. Notion [backlog](https://app.notion.com/p/ad495e0645a74aebb326d29c1818ede7) and its approved Current Execution Contract own task authorization; GitHub owns implementation/CI/review evidence. TL designs, assigns, reviews, reconciles and verifies merge; Coder implements. Only Owner merges. For an explicitly Owner-approved TL documentation edit, record the actual publishing actor and do not claim independent review of your own work.
+Follow AGENTS.md for scope, authority, identity, language and security. The configured Notion backlog and its approved Current Execution Contract own task authorization; GitHub owns implementation/CI/review evidence. Commander currently uses the [shared development backlog](https://app.notion.com/p/ad495e0645a74aebb326d29c1818ede7); select the approved repository and task explicitly. This is project-management routing, not an engineering or runtime dependency on Agent Workflow. Other repositories use their own approved task source and governing repository instructions. TL designs, assigns, reviews, reconciles and verifies merge; Coder implements. Only Owner merges. For an explicitly Owner-approved TL documentation edit, record the actual publishing actor and do not claim independent review of your own work.
 
 ### Tools and Plugins
 
@@ -23,7 +23,7 @@ Use the dedicated TL plugin's DEVELOPMENT tools:
 
 - `tl_github_identity` with repository; `tl_github_get_pr` with repository and PR; `tl_github_submit_review` with repository, PR, expected HEAD, event and body; `tl_github_comment_review` for native COMMENT reviews, not top-level issue comments. Only native APPROVE/REQUEST_CHANGES records an approval/change request. BLOCKED for missing evidence is not an approval; report it without fabricating a native verdict.
 - `tl_notion_identity`, `tl_notion_get_task`, `tl_notion_comment`. The task read is bounded and may be clipped; use the full authorized Notion read (including pagination) for the complete contract. Never infer authority from partial data.
-- [Shared integration guide](https://github.com/builacviet/agent-workflow/blob/main/docs/guides/mcp-techlead-integrations.md) and Notion Guide record setup and expected identity evidence. Verify current actual actor and permissions, not just a role label. Do not read credential files, substitute accounts, or use product queue/claim/submit/handoff tools in DEVELOPMENT. If a connector fails, reconcile read-only where possible; stop the affected write or dispatch and report the blocker.
+- For setup or troubleshooting of the currently configured shared Tech Lead integration only, consult its [implementation guide](https://github.com/builacviet/agent-workflow/blob/main/docs/guides/mcp-techlead-integrations.md). This external reference is not Commander engineering policy or mandatory onboarding. Verify current actual actor and permissions, not just a role label. Do not read credential files, substitute accounts, or use product queue/claim/submit/handoff tools in DEVELOPMENT. If a connector fails, reconcile read-only where possible; stop the affected write or dispatch and report the blocker.
 
 ## 2. Cold start: a replacement Tech Lead's first session
 
@@ -42,7 +42,7 @@ Record the actual approved route in Notion Execution. Read the route-specific pr
 
 | Route | Procedure |
 | --- | --- |
-| `COMMANDER_REMOTE` | Invoke the merged [Commander dispatch/resume runbook](https://github.com/builacviet/agent-dev-commander/blob/main/docs/guides/commander-dispatch.md) through Remote Desktop Commander. |
+| `COMMANDER_REMOTE` | Invoke the merged [Commander dispatch/resume runbook](../guides/commander-dispatch.md) through Remote Desktop Commander. |
 | `MANUAL_CODEX_DESKTOP` | Owner submits the approved prompt in Codex Desktop. Reconcile that existing session and actual evidence; do not apply Commander-specific CLI checks. |
 | Other approved manual route | Follow its verified procedure; no silent route switch or inferred session. |
 
@@ -58,7 +58,7 @@ Commander protocol: use the canonical `scripts/codex_dispatch.py` start/resume/s
 
 ## 3. Required task definition
 
-Use [Notion copyable task body](https://app.notion.com/p/418f92014abd815facdfd7642941e019) and [task contract fields/revision procedure](../templates/agent-task-contract.md). One atomic task, complete current approved revision in parent page (flat headings/bullets, no hidden authorization). Superseded decisions in direct Decision History child, on-demand only. Amend via Pending → preserved history → approved complete new revision → Approved; do not dispatch/resume an incomplete or unapproved revision.
+Use the local [copyable task body and contract/revision procedure](../templates/agent-task-contract.md). One atomic task, complete current approved revision in parent page (flat headings/bullets, no hidden authorization). Superseded decisions in direct Decision History child, on-demand only. Amend via Pending → preserved history → approved complete new revision → Approved; do not dispatch/resume an incomplete or unapproved revision.
 
 Record observable AC/DoD, exact BASE, scope/risk, prerequisite evidence, verification, execution environment, actors, protected decisions and explicit publication grant. Keep what/how separated.
 
@@ -122,4 +122,4 @@ Persist task/PR status in Notion/GitHub, not this file or transcript. Verify cur
 
 ## 9. Useful references
 
-Use the step-specific links above and optional [INDEX](../INDEX.md) to find additional documentation. [Local worktrees](https://github.com/builacviet/agent-workflow/blob/main/docs/guides/local-worktrees.md) is an Owner workstation guide, not a Commander procedure. Historical evidence and target design are not current instructions.
+Use the step-specific links above and optional [INDEX](../INDEX.md) to find additional documentation. For another repository's development, consult that repository's applicable task and verification instructions; use the local Commander runbooks for the execution route. Historical evidence and target design are not current instructions.

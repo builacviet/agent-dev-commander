@@ -1,6 +1,6 @@
 # Local verification prerequisites
 
-**Scope:** manual DEVELOPMENT of Agent Workflow. This image provides tools; it does not run the product, a test database service or an orchestration engine.
+**Scope:** optional repository-specific local verification using Commander-provisioned tools. The PostgreSQL 16 example below applies to manual DEVELOPMENT of Agent Workflow, not to Commander itself or every target repository. For Commander changes follow the [local engineering verification baseline](../conventions/engineering-standards.md#verification); for other repositories follow their approved verification contract. This image provides tools; it does not run the product, a test database service or an orchestration engine.
 
 ## Provisioning
 
@@ -11,7 +11,7 @@
 
 ## Verification boundary
 
-The Agent Workflow local verification entrypoint is a separate PERF-07 phase. Until it is implemented and verified, the presence of PostgreSQL binaries alone does not establish local PostgreSQL verification readiness.
+Agent Workflow now provides its repository-owned [local candidate verifier](https://github.com/builacviet/agent-workflow/blob/0d3ec9e5c2f0ab64071ba087c708a24caae00a02/scripts/verify_local.py). Its existence on merged main is not proof of readiness in a particular Commander/Coder environment. Follow the target repository's current verified instructions and approved task. Native sandbox execution, authorized dependency installation, database lifecycle and cleanup must be verified for the actual environment; PERF-07 live validation is not established by this documentation.
 
 Each approved attempt must own a private, disposable cluster and database (`workflow_test`) with synthetic credentials, a loopback-only connection, an independently allocated port, and an isolated temporary directory outside Git roots. Run as nonroot. The test database role must not have unnecessary cluster privileges. Never connect to an existing or production database. Never use ambient database settings or credentials to choose a test target.
 
