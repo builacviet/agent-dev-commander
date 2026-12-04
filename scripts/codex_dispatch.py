@@ -1,4 +1,7 @@
-"""Operator-driven Codex dispatch; authorization must be verified independently."""
+"""Layer: Interfaces (legacy start/resume lifecycle).
+Responsibility: Operator-driven Codex dispatch; authorization is verified independently.
+Dependencies: status application/composition, read adapter compatibility, standard library.
+"""
 
 from __future__ import annotations
 
@@ -15,9 +18,21 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
+# Support the existing direct script path in both source and installed layouts.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-class Refusal(Exception):
-    pass
+from commander.application.dispatch.evidence import ReadRefusal as Refusal
+from commander.application.dispatch.status import interpret
+from commander.application.dispatch.telemetry import summarize_usage
+from commander.composition.dispatch_deps import status_dependencies
+from commander.infrastructure.dispatch.invocation_reader import (
+    FileInvocationReader,
+    events,
+    invocation_evidence,
+    process_identity,
+)
+from commander.interfaces.cli.dispatch import status_response, usage_response
 
 
 def now() -> str:
@@ -174,37 +189,6 @@ def validate(args: argparse.Namespace) -> tuple[Path, dict]:
     return worktree, expected
 
 
-def events(path: Path) -> tuple[list[dict], bool]:
-    result = []
-    malformed = False
-    try:
-        data = path.read_bytes()
-    except FileNotFoundError:
-        return [], True
-    for line in data.splitlines():
-        try:
-            item = json.loads(line)
-            if not isinstance(item, dict) or not isinstance(item.get("type"), str):
-                raise TypeError
-            result.append(item)
-        except (ValueError, TypeError, UnicodeDecodeError):
-            malformed = True
-    if data and not data.endswith(b"\n"):
-        malformed = True
-    return result, malformed
-
-
-def process_identity(pid: int) -> str | None:
-    try:
-        # comm may contain spaces and parentheses; fields following its final ')' start at state.
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-        if fields[0] == "Z":
-            return None
-        return fields[19]  # starttime, field 22
-    except (OSError, IndexError):
-        return None
-
-
 def worktree_evidence(worktree: Path) -> dict:
     try:
         return {
@@ -217,191 +201,31 @@ def worktree_evidence(worktree: Path) -> dict:
         return {"head": None, "dirty": None}
 
 
-def change_evidence(before: object, after: object) -> str:
-    if not isinstance(before, dict) or not isinstance(after, dict):
-        return "unknown"
-    if (
-        not before.get("head")
-        or not after.get("head")
-        or type(before.get("dirty")) is not bool
-        or type(after.get("dirty")) is not bool
-    ):
-        return "unknown"
-    if before["head"] != after["head"] or before["dirty"] != after["dirty"]:
-        return "changed"
-    return "unknown" if before["dirty"] else "unchanged"
-
-
 def inspect(run: Path) -> dict:
-    meta = read_json(run / "invocation.json")
-    ev, malformed = events(run / "events.jsonl")
-    threads = [e.get("thread_id") for e in ev if e["type"] == "thread.started"]
-    valid_thread = (
-        len(threads) == 1
-        and isinstance(threads[0], str)
-        and bool(
-            re.fullmatch(
-                r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
-                threads[0],
-            )
-        )
-    )
-    if meta.get("session") and threads != [meta["session"]]:
-        valid_thread = False
-    starts = sum(e["type"] == "turn.started" for e in ev)
-    types = [e["type"] for e in ev]
-    ordered = (
-        valid_thread
-        and starts == 1
-        and types.index("thread.started") < types.index("turn.started")
-    )
-    ends = [e["type"] for e in ev if e["type"] in ("turn.completed", "turn.failed")]
-    progress = ordered and any(
-        kind in ("item.started", "item.updated", "item.completed")
-        for kind in types[types.index("turn.started") + 1 :]
-    )
-    outcome = (
-        read_json(run / "outcome.json") if (run / "outcome.json").exists() else None
-    )
-    # The lock is inherited by the launched process. Status never treats a PID alone as liveness.
-    live = False
-    with (run.parent / "lock").open("a+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(lock, fcntl.LOCK_UN)
-        except BlockingIOError:
-            live = True
-    process = read_json(run / "process.json") if (run / "process.json").exists() else {}
-    pid = process.get("pid")
-    live = (
-        live
-        and type(pid) is int
-        and process.get("starttime") is not None
-        and process_identity(pid) == process["starttime"]
-    )
-    if live and ordered and progress and not ends and not malformed:
-        state = "RUNNING"
-    elif live:
-        state = "STARTING_OR_AMBIGUOUS"
-    elif (
-        outcome
-        and ordered
-        and len(ends) == 1
-        and not malformed
-        and types.index(ends[0]) > types.index("turn.started")
-    ):
-        state = "STOPPED_RECONCILE"
-    else:
-        state = "AMBIGUOUS_RECONCILE"
+    evidence, raw = FileInvocationReader(run.parent.parent).read_run(run)
+    result = interpret(evidence)
     return {
-        "state": state,
-        "session": threads[0] if valid_thread else None,
-        "events": ev,
-        "malformed": malformed,
-        "outcome": outcome,
-        "metadata": meta,
-        "change_evidence": change_evidence(
-            meta.get("worktree_before"),
-            outcome.get("worktree_after") if outcome else None,
-        ),
+        **raw,
+        "state": result.state.value,
+        "session": result.session,
+        "change_evidence": result.change_evidence,
     }
 
 
 def telemetry(runs: list[tuple[Path, dict]]) -> dict:
-    keys = (
-        "input_tokens",
-        "cached_input_tokens",
-        "cache_write_input_tokens",
-        "output_tokens",
-        "reasoning_output_tokens",
+    return usage_response(
+        summarize_usage(
+            tuple(invocation_evidence(run.name, result) for run, result in runs)
+        ),
+        {run.name: result for run, result in runs},
     )
-    turns, seen = [], set()
-    incomplete_invocations = []
-    ambiguous_duplicates = False
-    for run, result in runs:
-        if result["malformed"] or not any(
-            e["type"] in ("turn.completed", "turn.failed") for e in result["events"]
-        ):
-            incomplete_invocations.append(run.name)
-        for event in result["events"]:
-            if event["type"] not in ("turn.completed", "turn.failed"):
-                continue
-            fingerprint = json.dumps(event, sort_keys=True, separators=(",", ":"))
-            if fingerprint in seen:
-                ambiguous_duplicates = True
-                continue
-            seen.add(fingerprint)
-            usage = event.get("usage")
-            valid = isinstance(usage, dict)
-            values = {}
-            for key in keys:
-                value = usage.get(key) if valid else None
-                values[key] = value if type(value) is int and value >= 0 else None
-            if (
-                values["input_tokens"] is not None
-                and values["cached_input_tokens"] is not None
-                and values["cached_input_tokens"] > values["input_tokens"]
-            ):
-                values["cached_input_tokens"] = None
-            if (
-                values["output_tokens"] is not None
-                and values["reasoning_output_tokens"] is not None
-                and values["reasoning_output_tokens"] > values["output_tokens"]
-            ):
-                values["reasoning_output_tokens"] = None
-            if (
-                values["input_tokens"] is not None
-                and values["cached_input_tokens"] is not None
-                and values["cached_input_tokens"] <= values["input_tokens"]
-            ):
-                values["uncached_input_tokens"] = (
-                    values["input_tokens"] - values["cached_input_tokens"]
-                )
-            else:
-                values["uncached_input_tokens"] = None
-            inp, cached = values["input_tokens"], values["cached_input_tokens"]
-            values["cache_hit_percent"] = (
-                cached * 100 / inp
-                if inp and cached is not None and cached <= inp
-                else None
-            )
-            unknown = set(usage) - set(keys) if valid else set()
-            turns.append(
-                {
-                    "invocation": run.name,
-                    "model": result["metadata"]["model"],
-                    "effort": result["metadata"]["effort"],
-                    "outcome": event["type"],
-                    "usage": values,
-                    "unknown_fields_present": bool(unknown),
-                }
-            )
-    totals = {}
-    for key in (*keys, "uncached_input_tokens"):
-        values = [t["usage"][key] for t in turns]
-        totals[key] = (
-            sum(v for v in values if v is not None)
-            if values and all(v is not None for v in values)
-            else None
-        )
-    if ambiguous_duplicates or incomplete_invocations:
-        totals = {key: None for key in totals}
-    inp, cached = totals["input_tokens"], totals["cached_input_tokens"]
-    totals["cache_hit_percent"] = (
-        cached * 100 / inp if inp and cached is not None and cached <= inp else None
-    )
-    return {
-        "turns": turns,
-        "total": totals,
-        "incomplete_invocations": incomplete_invocations,
-        "ambiguous_duplicate_records": ambiguous_duplicates,
-        "deduplication": "Identical records may be replays or distinct turns; aggregate is unknown when ambiguous",
-    }
 
 
 def main() -> int:
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Operator-driven Codex dispatch; authorization must be verified independently."
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("start", "resume", "status"):
         p = sub.add_parser(name)
@@ -427,32 +251,8 @@ def main() -> int:
             raise Refusal("Invalid task ID")
         # Status uses the same fixed registry; validation of its safety occurred on creation.
         if args.command == "status":
-            root = Path.home() / ".local" / "state" / "commander-dispatch"
-            task_dir = root / args.task
-            if root.resolve() != root.absolute() or not task_dir.is_dir():
-                raise Refusal("Task state unavailable")
-            runs = [
-                (p, inspect(p)) for p in sorted(task_dir.glob("run-*")) if p.is_dir()
-            ]
-            if not runs:
-                raise Refusal("No invocation evidence")
-            latest = runs[-1][1]
-            print(
-                json.dumps(
-                    {
-                        "task": args.task,
-                        "state": latest["state"],
-                        "session": latest["session"],
-                        "change_evidence": latest["change_evidence"],
-                        "exit_code": latest["outcome"].get("exit_code")
-                        if latest["outcome"]
-                        else None,
-                        "log_directory": str(task_dir),
-                        "usage": telemetry(runs),
-                        "note": "Task completion, publication and CI require independent evidence.",
-                    }
-                )
-            )
+            use_case, legacy_records = status_dependencies()
+            print(json.dumps(status_response(args.task, use_case, legacy_records)))
             return 0
         worktree, authority = validate(args)
         root = state_root(worktree)

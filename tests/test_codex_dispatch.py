@@ -534,3 +534,44 @@ def test_change_evidence_clean_dirty_resume_and_commit(setup):
     status = json.loads(dispatch(setup, "status", "--task", "TASK-1").stdout)
     assert status["change_evidence"] == "changed"
     assert call("git", "status", "--porcelain", cwd=setup["work"]).stdout == ""
+
+
+def test_legacy_status_preserves_raw_values_outside_typed_evidence(setup):
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 0
+    run = setup["home"] / ".local/state/commander-dispatch/TASK-1/run-000001"
+    metadata = json.loads((run / "invocation.json").read_text())
+    metadata.update(
+        model={"unexpected": "model"}, effort=["medium"], session={"bad": 1}
+    )
+    (run / "invocation.json").write_text(json.dumps(metadata))
+    events = [
+        json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()
+    ]
+    events[0]["thread_id"] = {"bad": 1}
+    (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    outcome = json.loads((run / "outcome.json").read_text())
+    outcome["exit_code"] = {"legacy": "exit"}
+    (run / "outcome.json").write_text(json.dumps(outcome))
+    response = dispatch(setup, "status", "--task", "TASK-1")
+    assert response.returncode == 0, response.stderr
+    status = json.loads(response.stdout)
+    assert status["state"] == "AMBIGUOUS_RECONCILE"
+    assert status["session"] is None
+    assert status["exit_code"] == {"legacy": "exit"}
+    assert status["usage"]["turns"][0]["model"] == {"unexpected": "model"}
+    assert status["usage"]["turns"][0]["effort"] == ["medium"]
+
+
+def test_legacy_status_keeps_missing_terminal_model_failure(setup):
+    assert dispatch(setup, "start", *setup["opts"]).returncode == 0
+    path = (
+        setup["home"]
+        / ".local/state/commander-dispatch/TASK-1/run-000001/invocation.json"
+    )
+    metadata = json.loads(path.read_text())
+    del metadata["model"]
+    path.write_text(json.dumps(metadata))
+    response = dispatch(setup, "status", "--task", "TASK-1")
+    assert response.returncode == 1
+    assert "KeyError: 'model'" in response.stderr
+    assert not response.stdout
