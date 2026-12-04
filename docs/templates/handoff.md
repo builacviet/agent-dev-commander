@@ -16,9 +16,9 @@
 | Command or CI run link | Environment / tested SHA / event | Exit / conclusion and pass-fail-skip | Limitations |
 | --- | --- | --- | --- |
 | `<scoped test / Ruff / architecture>` | `<OS, Python, SHA>` | `<exit; counts>` | `<NONE or NOT VERIFIED + reason>` |
-| `<push HEAD / pull_request merge ref>` | `<actual event + SHA>` | `<result>` | `<gaps>` |
+| `<current PR HEAD / current target base / tested synthetic PR merge SHA / transition push HEAD if applicable>` | `<actual event + SHA>` | `<result>` | `<gaps>` |
 
-- Record the required final-candidate verification from [Coder instructions](../roles/coder.md#finish-and-hand-off); identify any checks rerun after material changes. CI **push HEAD** and **pull_request merge-ref** are different evidence. If CI is pending or not observed, say `NOT VERIFIED`, not PASS. New HEAD invalidates old SHA-bound evidence.
+- Record the required final-candidate verification from [Coder instructions](../roles/coder.md#finish-and-hand-off); identify any checks rerun after material changes. Record both required Commander jobs (Commander checks and Commander image smoke), actual event and checkout provenance against current PR HEAD/current target base/tested synthetic merge SHA; reject stale HEAD/base. Commander PR-only CI covers opened/reopened/synchronize into main, including Drafts. Authorized Draft publication or correction pushes follow local verification without requiring CI PASS; readiness/merge require complete CI and strict main base freshness. After activation, branch-only push, Ready transition and main merge produce no CI. Apply current BASE policy to a transition candidate and distinguish any push HEAD runs from PR merge-ref evidence. Keep post-merge activation/pilot NOT VERIFIED until observed on verified main under an approved subsequent task. Agent Workflow retains its separate active policy. If CI is pending or not observed, say `NOT VERIFIED`, not PASS. New HEAD invalidates old SHA-bound evidence.
 
 ## Concise checked self-review
 
