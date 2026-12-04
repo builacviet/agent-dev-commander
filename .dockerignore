@@ -28,3 +28,6 @@ scripts/*
 !commander/interfaces/__init__.py
 !commander/interfaces/cli/__init__.py
 !commander/interfaces/cli/dispatch.py
+!commander/application/dispatch/preflight.py
+!commander/infrastructure/dispatch/assignment_reader.py
+!commander/interfaces/cli/assignment.py
