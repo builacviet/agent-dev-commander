@@ -9,7 +9,8 @@ from commander.application.dispatch.status import StatusUseCase
 from commander.infrastructure.dispatch.invocation_reader import FileInvocationReader
 
 
-def status_use_case() -> StatusUseCase:
-    return StatusUseCase(
-        FileInvocationReader(Path.home() / ".local" / "state" / "commander-dispatch")
+def status_dependencies() -> tuple[StatusUseCase, dict[str, dict]]:
+    reader = FileInvocationReader(
+        Path.home() / ".local" / "state" / "commander-dispatch"
     )
+    return StatusUseCase(reader), reader.legacy_records

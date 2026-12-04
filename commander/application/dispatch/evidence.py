@@ -42,7 +42,7 @@ class UsageValues:
 class EventEvidence:
     kind: str
     thread: str | None
-    fingerprint: str
+    fingerprint: str | None
     usage: UsageValues
     unknown_usage_fields: bool
 
@@ -59,6 +59,7 @@ class InvocationEvidence:
     has_outcome: bool = False
     exit_code: int | None = None
     worktree: WorktreeComparison | None = None
+    invalid_expected_session: bool = False
 
 
 @dataclass(frozen=True)

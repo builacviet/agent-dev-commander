@@ -73,6 +73,13 @@ def worktree_comparison(before: object, after: object) -> WorktreeComparison | N
 
 
 def event_evidence(event: dict) -> EventEvidence:
+    kind = event["type"]
+    thread = event.get("thread_id") if kind == "thread.started" else None
+    thread = thread if isinstance(thread, str) else None
+    # Only terminal records participate in telemetry deduplication. Item payloads
+    # stay in the legacy read representation and never enter application evidence.
+    if kind not in ("turn.completed", "turn.failed"):
+        return EventEvidence(kind, thread, None, UsageValues(), False)
     usage = event.get("usage")
     valid = isinstance(usage, dict)
     keys = (
@@ -87,8 +94,8 @@ def event_evidence(event: dict) -> EventEvidence:
         value = usage.get(key) if valid else None
         values.append(value if type(value) is int and value >= 0 else None)
     return EventEvidence(
-        event["type"],
-        event.get("thread_id"),
+        kind,
+        thread,
         json.dumps(event, sort_keys=True, separators=(",", ":")),
         UsageValues(*values),
         bool(set(usage) - set(keys)) if valid else False,
@@ -102,24 +109,30 @@ def invocation_evidence(
     outcome = result.get("outcome")
     return InvocationEvidence(
         name,
-        meta.get("model"),
-        meta.get("effort"),
-        meta.get("session"),
+        meta.get("model") if isinstance(meta.get("model"), str) else None,
+        meta.get("effort") if isinstance(meta.get("effort"), str) else None,
+        meta.get("session") if isinstance(meta.get("session"), str) else None,
         tuple(event_evidence(e) for e in result["events"]),
-        result["malformed"],
-        live,
+        bool(result["malformed"]),
+        bool(live),
         bool(outcome),
-        outcome.get("exit_code") if outcome else None,
+        outcome.get("exit_code")
+        if outcome and type(outcome.get("exit_code")) is int
+        else None,
         worktree_comparison(
             meta.get("worktree_before"),
             outcome.get("worktree_after") if outcome else None,
         ),
+        bool(meta.get("session")) and not isinstance(meta.get("session"), str),
     )
 
 
 class FileInvocationReader:
     def __init__(self, root: Path):
         self.root = root
+        # Transport-only compatibility values. The application reader port never
+        # exposes these records; legacy CLI mapping preserves its permissive wire.
+        self.legacy_records: dict[str, dict] = {}
 
     def read_run(self, run: Path) -> tuple[InvocationEvidence, dict]:
         meta = read_json(run / "invocation.json")
@@ -151,12 +164,14 @@ class FileInvocationReader:
             "malformed": malformed,
             "outcome": outcome,
         }
+        self.legacy_records[run.name] = {"metadata": meta, "outcome": outcome}
         return invocation_evidence(run.name, raw, live=live), raw
 
     def read_task(self, task: str) -> TaskEvidence:
         task_dir = self.root / task
         if self.root.resolve() != self.root.absolute() or not task_dir.is_dir():
             raise ReadRefusal("Task state unavailable")
+        self.legacy_records.clear()
         runs = tuple(
             self.read_run(p)[0] for p in sorted(task_dir.glob("run-*")) if p.is_dir()
         )

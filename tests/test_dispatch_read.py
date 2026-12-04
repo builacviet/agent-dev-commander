@@ -334,3 +334,215 @@ def test_dependency_direction():
                 assert node.module.split(".")[1] in allowed[layer], path
     monitor = (ROOT / "scripts/commander_monitor.py").read_text()
     assert "codex_dispatch" not in monitor
+
+
+def complete_records(run, *, metadata=None, outcome=None, thread=SESSION):
+    if metadata is not None:
+        (run / "invocation.json").write_text(json.dumps(metadata))
+    (run / "events.jsonl").write_text(
+        "".join(
+            json.dumps(value) + "\n"
+            for value in (
+                {"type": "thread.started", "thread_id": thread},
+                {"type": "turn.started"},
+                {"type": "item.completed"},
+                {"type": "turn.completed", "usage": {"input_tokens": 10}},
+            )
+        )
+    )
+    if outcome is not None:
+        (run / "outcome.json").write_text(json.dumps(outcome))
+
+
+@pytest.mark.parametrize(
+    "value", [{"unexpected": 1}, ["unexpected"], 1, True, None, "valid"]
+)
+def test_adapter_normalizes_labels_and_exit_without_changing_legacy_wire(
+    records, value
+):
+    reader, run = records
+    complete_records(
+        run, metadata={"model": value, "effort": value}, outcome={"exit_code": value}
+    )
+    use_case = StatusUseCase(reader)
+    result = use_case.execute(StatusRequest("TASK"))
+    evidence = reader.read_task("TASK").invocations[0]
+    expected_label = value if isinstance(value, str) else None
+    expected_exit = value if type(value) is int else None
+    assert evidence.model == evidence.effort == expected_label
+    assert evidence.exit_code == result.exit_code == expected_exit
+    assert result.usage.turns[0].model == expected_label
+    assert result.usage.turns[0].effort == expected_label
+    typed = status_response("TASK", use_case)
+    assert typed["exit_code"] == expected_exit
+    assert typed["usage"]["turns"][0]["model"] == expected_label
+    legacy = status_response("TASK", use_case, reader.legacy_records)
+    assert legacy["state"] == "STOPPED_RECONCILE"
+    assert legacy["exit_code"] == value
+    assert type(legacy["exit_code"]) is type(value)
+    assert legacy["usage"]["turns"][0]["model"] == value
+    assert legacy["usage"]["turns"][0]["effort"] == value
+
+
+@pytest.mark.parametrize(
+    "session,expected",
+    [
+        (SESSION, "STOPPED_RECONCILE"),
+        ("different", "AMBIGUOUS_RECONCILE"),
+        ({"invalid": 1}, "AMBIGUOUS_RECONCILE"),
+        ([SESSION], "AMBIGUOUS_RECONCILE"),
+        (True, "AMBIGUOUS_RECONCILE"),
+        (1, "AMBIGUOUS_RECONCILE"),
+        ({}, "STOPPED_RECONCILE"),
+        ([], "STOPPED_RECONCILE"),
+        (False, "STOPPED_RECONCILE"),
+        (None, "STOPPED_RECONCILE"),
+    ],
+)
+def test_session_translation_preserves_baseline_state(records, session, expected):
+    reader, run = records
+    complete_records(
+        run,
+        metadata={"model": "m", "effort": "medium", "session": session},
+        outcome={"exit_code": 0},
+    )
+    evidence = reader.read_task("TASK").invocations[0]
+    assert evidence.expected_session == (session if isinstance(session, str) else None)
+    assert type(evidence.invalid_expected_session) is bool
+    assert evidence.invalid_expected_session == (
+        bool(session) and not isinstance(session, str)
+    )
+    result = status_response("TASK", StatusUseCase(reader), reader.legacy_records)
+    assert result["state"] == expected
+    assert result["session"] == (SESSION if expected == "STOPPED_RECONCILE" else None)
+    # Invalid truthy authority must not become a matching live session after normalization.
+    if evidence.invalid_expected_session:
+        assert (
+            interpret(replace(evidence, live=True, events=evidence.events[:-1])).state
+            == InvocationState.STARTING
+        )
+
+
+@pytest.mark.parametrize(
+    "thread", [{"invalid": 1}, [SESSION], 1, True, None, "not-a-session"]
+)
+def test_invalid_thread_is_typed_and_never_running(records, thread):
+    reader, run = records
+    complete_records(run, outcome={"exit_code": 0}, thread=thread)
+    evidence = reader.read_task("TASK").invocations[0]
+    assert evidence.events[0].thread == (thread if isinstance(thread, str) else None)
+    assert (
+        interpret(replace(evidence, live=True, events=evidence.events[:-1])).state
+        == InvocationState.STARTING
+    )
+    result = status_response("TASK", StatusUseCase(reader), reader.legacy_records)
+    assert result["state"] == "AMBIGUOUS_RECONCILE"
+    assert result["session"] is None
+
+
+@pytest.mark.parametrize(
+    "outcome,state",
+    [
+        (None, "AMBIGUOUS_RECONCILE"),
+        ({}, "AMBIGUOUS_RECONCILE"),
+        ({"ended_at": "synthetic"}, "STOPPED_RECONCILE"),
+        ({"exit_code": None}, "STOPPED_RECONCILE"),
+    ],
+)
+def test_missing_exit_and_outcome_preserve_baseline(records, outcome, state):
+    reader, run = records
+    complete_records(run, outcome=outcome)
+    evidence = reader.read_task("TASK").invocations[0]
+    assert evidence.exit_code is None
+    result = status_response("TASK", StatusUseCase(reader), reader.legacy_records)
+    assert result["state"] == state
+    assert result["exit_code"] is None
+
+
+@pytest.mark.parametrize("record", ["outcome.json", "invocation.json"])
+@pytest.mark.parametrize("content", ["[]", "null", "invalid"])
+def test_invalid_record_shape_keeps_original_refusal(records, record, content):
+    reader, run = records
+    (run / record).write_text(content)
+    with pytest.raises(ReadRefusal, match="record"):
+        status_response("TASK", StatusUseCase(reader), reader.legacy_records)
+
+
+@pytest.mark.parametrize("missing", ["model", "effort"])
+def test_missing_label_stays_unknown_in_application_and_legacy_key_error(
+    records, missing
+):
+    reader, run = records
+    meta = {"model": "m", "effort": "medium"}
+    del meta[missing]
+    complete_records(run, metadata=meta, outcome={"exit_code": 0})
+    result = StatusUseCase(reader).execute(StatusRequest("TASK"))
+    assert getattr(result.usage.turns[0], missing) is None
+    # The approved baseline indexes these keys only when emitting a terminal turn.
+    # Keep that failure at the CLI compatibility boundary instead of redesigning it.
+    with pytest.raises(KeyError, match=missing):
+        status_response("TASK", StatusUseCase(reader), reader.legacy_records)
+    (run / "events.jsonl").write_text('{"type":"turn.started"}\n')
+    response = status_response("TASK", StatusUseCase(reader), reader.legacy_records)
+    assert response["usage"]["turns"] == []
+
+
+def test_missing_thread_and_metadata_values_are_unknown(records):
+    reader, run = records
+    (run / "invocation.json").write_text("{}")
+    (run / "events.jsonl").write_text(
+        '{"type":"thread.started"}\n{"type":"turn.started"}\n'
+    )
+    evidence = reader.read_task("TASK").invocations[0]
+    assert evidence.model is evidence.effort is evidence.expected_session is None
+    assert evidence.events[0].thread is None
+    result = status_response("TASK", StatusUseCase(reader), reader.legacy_records)
+    assert result["state"] == "AMBIGUOUS_RECONCILE"
+    assert result["session"] is result["exit_code"] is None
+
+
+def test_nonterminal_payload_is_not_serialized_and_terminal_identity_is_exact(
+    monkeypatch,
+):
+    from commander.infrastructure.dispatch import invocation_reader as adapter
+
+    original = adapter.json.dumps
+    calls = []
+
+    def dumps(value, *args, **kwargs):
+        calls.append(value)
+        return original(value, *args, **kwargs)
+
+    monkeypatch.setattr(adapter.json, "dumps", dumps)
+    item = adapter.event_evidence(
+        {
+            "type": "item.completed",
+            "item": {"text": "x" * 20000},
+            "usage": {"input_tokens": 100},
+            "thread_id": {"bad": 1},
+        }
+    )
+    assert calls == []
+    assert item.thread is item.fingerprint is None
+    assert item.usage == UsageValues()
+    first = {
+        "type": "turn.completed",
+        "usage": {"input_tokens": 10, "extra": 1},
+        "detail": "a",
+    }
+    reordered = {
+        "detail": "a",
+        "usage": {"extra": 1, "input_tokens": 10},
+        "type": "turn.completed",
+    }
+    a, b = adapter.event_evidence(first), adapter.event_evidence(reordered)
+    assert a.fingerprint == b.fingerprint
+    assert a.unknown_usage_fields
+    duplicate = summarize_usage((invocation(events=(item, a, b)),))
+    assert len(duplicate.turns) == 1
+    assert duplicate.ambiguous_duplicate_records
+    assert duplicate.total.input_tokens is None
+    distinct = adapter.event_evidence({**first, "detail": "b"})
+    totals = summarize_usage((invocation(events=(a, distinct)),))
+    assert not totals.ambiguous_duplicate_records
+    assert totals.total.input_tokens == 20

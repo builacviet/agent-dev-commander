@@ -25,7 +25,7 @@ if __package__ in (None, ""):
 from commander.application.dispatch.evidence import ReadRefusal as Refusal
 from commander.application.dispatch.status import interpret
 from commander.application.dispatch.telemetry import summarize_usage
-from commander.composition.dispatch_deps import status_use_case
+from commander.composition.dispatch_deps import status_dependencies
 from commander.infrastructure.dispatch.invocation_reader import (
     FileInvocationReader,
     events,
@@ -216,7 +216,8 @@ def telemetry(runs: list[tuple[Path, dict]]) -> dict:
     return usage_response(
         summarize_usage(
             tuple(invocation_evidence(run.name, result) for run, result in runs)
-        )
+        ),
+        {run.name: result for run, result in runs},
     )
 
 
@@ -250,7 +251,8 @@ def main() -> int:
             raise Refusal("Invalid task ID")
         # Status uses the same fixed registry; validation of its safety occurred on creation.
         if args.command == "status":
-            print(json.dumps(status_response(args.task, status_use_case())))
+            use_case, legacy_records = status_dependencies()
+            print(json.dumps(status_response(args.task, use_case, legacy_records)))
             return 0
         worktree, authority = validate(args)
         root = state_root(worktree)

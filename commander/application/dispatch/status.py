@@ -48,7 +48,9 @@ def interpret(evidence: InvocationEvidence) -> InvocationResult:
             )
         )
     )
-    if evidence.expected_session and threads != [evidence.expected_session]:
+    if evidence.invalid_expected_session or (
+        evidence.expected_session and threads != [evidence.expected_session]
+    ):
         valid_thread = False
     types = [e.kind for e in evidence.events]
     ordered = (
@@ -94,6 +96,7 @@ class StatusResult:
     exit_code: int | None
     log_directory: str
     usage: UsageSummary
+    invocation_id: str
 
 
 class StatusUseCase:
@@ -115,4 +118,5 @@ class StatusUseCase:
             latest.exit_code,
             evidence.log_directory,
             summarize_usage(evidence.invocations),
+            latest.invocation,
         )
