@@ -8,7 +8,9 @@ import hashlib
 import re
 from pathlib import Path
 
-from scripts.codex_dispatch import Refusal, git, read_json
+from commander.application.dispatch.evidence import ReadRefusal as Refusal
+from commander.infrastructure.dispatch.execution import git
+from commander.infrastructure.dispatch.invocation_reader import read_json
 
 
 def validate(args: argparse.Namespace) -> tuple[Path, dict]:

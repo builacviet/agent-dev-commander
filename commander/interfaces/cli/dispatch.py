@@ -5,6 +5,7 @@ Dependencies: application dispatch contracts and standard library.
 
 from dataclasses import asdict
 
+from commander.application.dispatch.execution import ExecutionResult
 from commander.application.dispatch.status import StatusRequest, StatusUseCase
 from commander.application.dispatch.telemetry import UsageSummary
 
@@ -42,4 +43,11 @@ def status_response(
         "log_directory": result.log_directory,
         "usage": usage_response(result.usage, legacy_records),
         "note": "Task completion, publication and CI require independent evidence.",
+    }
+
+
+def execution_response(result: ExecutionResult) -> dict:
+    return {
+        **asdict(result),
+        "note": "Exit is not proof of task completion; inspect status and reconcile independently.",
     }

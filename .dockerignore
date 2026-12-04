@@ -31,3 +31,5 @@ scripts/*
 !commander/application/dispatch/preflight.py
 !commander/infrastructure/dispatch/assignment_reader.py
 !commander/interfaces/cli/assignment.py
+!commander/application/dispatch/execution.py
+!commander/infrastructure/dispatch/execution.py
