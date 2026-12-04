@@ -1,6 +1,6 @@
 # Commander Remote → Codex CLI dispatch runbook
 
-**Route:** `COMMANDER_REMOTE` only. **Audience:** Tech Lead operating manual DEVELOPMENT through Desktop Commander Remote. This is not the Agent Workflow product's Controller/Worker dispatch, Owner-pasted Codex Desktop prompts, or another direct handoff. Common task authorization, Coder verification, TL review and Owner-only merge still apply; see the [Tech Lead SOP](https://github.com/builacviet/agent-workflow/blob/main/docs/guides/techlead-operating-procedure.md).
+**Route:** `COMMANDER_REMOTE` only. **Audience:** Tech Lead operating manual DEVELOPMENT through Desktop Commander Remote. This is not the Agent Workflow product's Controller/Worker dispatch, Owner-pasted Codex Desktop prompts, or another direct handoff. Common task authorization, Coder verification, TL review and Owner-only merge still apply; see the [local Team Lead instructions](../roles/team-lead.md). When operating on another repository, follow its approved task and governing repository instructions as well.
 
 ## 1. Preflight
 
