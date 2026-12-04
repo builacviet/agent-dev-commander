@@ -824,3 +824,82 @@ def test_cross_task_worktree_reuse_is_refused_before_second_journal(setup):
     assert "Worktree belongs to another task" in result.stderr
     root = setup["home"] / ".local/state/commander-dispatch/TASK-2"
     assert not list(root.glob("run-*"))
+
+
+@pytest.mark.parametrize("operation", ["start", "resume"])
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_direct_lifecycle_keeps_private_records_and_child_permissions(
+    setup, operation, exit_code
+):
+    from scripts import commander_monitor as monitor
+
+    # Replace the final file like a child performing an atomic write: a private
+    # precreated final.txt alone would not establish the child's creation mask.
+    fake = setup["tmp"] / "bin/codex"
+    fake.write_text(
+        fake.read_text().replace(
+            'with open(os.environ["CAPTURE"], "a") as f:',
+            """from pathlib import Path
+final = Path(sys.argv[sys.argv.index("-o") + 1])
+replacement = final.with_suffix(".replacement")
+replacement.write_text("private final")
+os.replace(replacement, final)
+with open(os.environ["CAPTURE"], "a") as f:""",
+        )
+    )
+    values = {
+        setup["opts"][i][2:]: setup["opts"][i + 1]
+        for i in range(0, len(setup["opts"]), 2)
+    }
+    if operation == "resume":
+        started = dispatch(setup, "start", *setup["opts"])
+        assert started.returncode == 0, started.stderr
+        values["session"] = "11111111-1111-1111-1111-111111111111"
+        setup["record"].update(
+            operation="resume",
+            session=values["session"],
+            prior_invocation="run-000001",
+        )
+        setup["auth"].write_text(json.dumps(setup["record"]))
+    setup["env"]["RC"] = str(exit_code)
+    program = """
+import json, os, sys
+from dataclasses import asdict
+from commander.application.dispatch.preflight import StartAssignment, ResumeAssignment
+from commander.composition.dispatch_deps import execution_dependencies
+os.umask(0o022)
+start, resume = execution_dependencies()
+values = json.loads(sys.argv[1])
+if "session" in values:
+    result = resume.execute(ResumeAssignment(**values))
+else:
+    result = start.execute(StartAssignment(**values))
+assert os.umask(0o022) == 0o022, "lifecycle changed caller umask"
+print(json.dumps(asdict(result)))
+"""
+    # Keep umask changes in a disposable caller, away from the pytest process.
+    result = call(sys.executable, "-c", program, json.dumps(values), env=setup["env"])
+    assert result.returncode == 0, result.stderr
+    response = json.loads(result.stdout)
+    assert response["exit_code"] == exit_code
+    run = Path(response["log_directory"])
+    assert {path.name for path in run.iterdir()} == {
+        "invocation.json",
+        "process.json",
+        "outcome.json",
+        "prompt.txt",
+        "final.txt",
+        "events.jsonl",
+        "stderr.log",
+    }
+    for path in run.iterdir():
+        assert path.stat().st_mode & 0o777 == 0o600, path.name
+    root = run.parent.parent
+    for path in (root / "registry.lock", run.parent / "lock"):
+        assert path.stat().st_mode & 0o777 == 0o600, path.name
+    for directory in (root, run.parent, run):
+        assert directory.stat().st_mode & 0o777 == 0o700
+    detail = monitor.detail(root, "TASK-1", run.name)
+    assert detail["exit_code"] == exit_code
+    assert detail["state"] == "Stopped - reconcile"
+    assert monitor.final_message(run) == "private final"

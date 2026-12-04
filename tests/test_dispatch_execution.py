@@ -260,6 +260,7 @@ def test_runner_process_journal_wait_and_log_sync_order(tmp_path, monkeypatch):
         assert kwargs["cwd"] == tmp_path
         assert kwargs["stdin"] is adapter.subprocess.DEVNULL
         assert kwargs["shell"] is False
+        assert kwargs["umask"] == 0o077
         assert argv[-1] == "prompt"
         trace.append("launch")
         return process

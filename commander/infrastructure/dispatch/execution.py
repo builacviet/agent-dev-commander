@@ -47,9 +47,14 @@ def git(path: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
+def _private_opener(path: str, flags: int) -> int:
+    # Set creation permissions at open time, including for direct use-case callers.
+    return os.open(path, flags, 0o600)
+
+
 def atomic(path: Path, value: object) -> None:
     temp = path.with_suffix(".tmp")
-    with temp.open("x", encoding="utf-8") as stream:
+    with open(temp, "x", encoding="utf-8", opener=_private_opener) as stream:
         json.dump(value, stream, sort_keys=True)
         stream.flush()
         os.fsync(stream.fileno())
@@ -153,7 +158,9 @@ class FileInvocationStore:
         worktree = self.worktree
         authority = authority_record(assignment)
         run.mkdir(mode=0o700)
-        with (run / "prompt.txt").open("x", encoding="utf-8") as prompt_log:
+        with open(
+            run / "prompt.txt", "x", encoding="utf-8", opener=_private_opener
+        ) as prompt_log:
             prompt_log.write(prompt)
             prompt_log.flush()
             os.fsync(prompt_log.fileno())
@@ -196,6 +203,7 @@ class CodexProcessRunner:
     def version(self) -> tuple[int, str]:
         result = subprocess.run(
             ["codex", "--version"],
+            umask=0o077,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -233,8 +241,8 @@ class CodexProcessRunner:
             argv += ["resume", assignment.session]
         argv += [prompt]
         with (
-            (run / "events.jsonl").open("xb") as out,
-            (run / "stderr.log").open("xb") as err,
+            open(run / "events.jsonl", "xb", opener=_private_opener) as out,
+            open(run / "stderr.log", "xb", opener=_private_opener) as err,
         ):
             process = subprocess.Popen(
                 argv,
@@ -243,6 +251,8 @@ class CodexProcessRunner:
                 stdout=out,
                 stderr=err,
                 shell=False,
+                # Match the CLI child environment without changing the caller umask.
+                umask=0o077,
                 pass_fds=(lock.fileno(), registry_lock.fileno()),
             )
             atomic(
@@ -272,7 +282,9 @@ class FileExecutionScope:
         ):
             raise Refusal("Unsafe task directory")
         with ExitStack() as stack:
-            registry_lock = stack.enter_context((root / "registry.lock").open("a+"))
+            registry_lock = stack.enter_context(
+                open(root / "registry.lock", "a+", opener=_private_opener)
+            )
             try:
                 fcntl.flock(registry_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
@@ -287,7 +299,9 @@ class FileExecutionScope:
                         worktree
                     ):
                         raise Refusal("Worktree belongs to another task")
-            lock = stack.enter_context((task_dir / "lock").open("a+"))
+            lock = stack.enter_context(
+                open(task_dir / "lock", "a+", opener=_private_opener)
+            )
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
