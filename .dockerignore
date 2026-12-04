@@ -47,3 +47,8 @@ scripts/*
 !commander/interfaces/monitor/static/index.html
 !commander/interfaces/monitor/static/monitor.css
 !commander/interfaces/monitor/static/monitor.js
+!commander/application/ci_handoff/
+!commander/application/ci_handoff/__init__.py
+!commander/application/ci_handoff/evidence.py
+!commander/application/ci_handoff/policy.py
+!commander/application/ci_handoff/polling.py
