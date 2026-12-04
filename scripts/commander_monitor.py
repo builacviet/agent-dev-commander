@@ -9,12 +9,17 @@ import json
 import os
 import re
 import stat
+from dataclasses import asdict
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from scripts.codex_dispatch import process_identity, telemetry
+from commander.application.dispatch.telemetry import summarize_usage
+from commander.infrastructure.dispatch.invocation_reader import (
+    invocation_evidence,
+    process_identity,
+)
 
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}")
 RUN = re.compile(r"run-[0-9]{6}")
@@ -330,9 +335,15 @@ def detail(root: Path, task: str, invocation: str, *, activity: bool = False) ->
         state = "Stopped - reconcile"
     else:
         state = "Unknown - reconcile"
-    usage = telemetry(
-        [(run, {"metadata": meta, "events": events, "malformed": partial})]
-    )["total"]
+    usage = asdict(
+        summarize_usage(
+            (
+                invocation_evidence(
+                    run.name, {"metadata": meta, "events": events, "malformed": partial}
+                ),
+            )
+        ).total
+    )
     result = {
         **meta,
         "state": state,

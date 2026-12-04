@@ -77,6 +77,7 @@ RUN mkdir -p /workspace /home/node/.codex/skills \
 RUN install -d -m 0700 -o node -g node /home/node/.local/state/commander-dispatch \
     && install -m 0600 -o node -g node /dev/null /home/node/.local/state/commander-dispatch/.volume-init
 
+COPY commander/ /opt/commander-monitor/commander/
 COPY scripts/commander_monitor.py scripts/codex_dispatch.py /opt/commander-monitor/scripts/
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 
