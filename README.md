@@ -2,6 +2,10 @@
 
 Independent development environment for Tech Lead planning and Codex implementation. It is not the Agent Workflow product runtime. The current repository provides the container environment and an operator-driven DEVELOPMENT route through Desktop Commander Remote and Codex CLI. A real non-interactive resume through commit, push, Draft PR and hosted CI has been verified. A standalone automated scheduler, independent verification/custody and durable orchestration recovery remain unimplemented.
 
+## Project overview and development entry points
+
+Commander provides deterministic tooling for manual repository DEVELOPMENT: an operator-controlled execution environment, dispatch/resume/status, private invocation evidence and a read-only monitor. CI handoff automation is a separate future increment, not current behavior. Start with [AGENTS.md](AGENTS.md), select your role, then read the mandatory architecture and engineering standards. Use [INDEX](docs/INDEX.md) for task-specific runbooks.
+
 ## Current environment
 
 - Docker Compose project: `agent-development`; service/container: `commander` / `agent-dev-commander`.

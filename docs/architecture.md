@@ -4,7 +4,7 @@
 
 Commander is a small deterministic DEVELOPMENT automation tool, not the Agent Workflow product runtime. Prefer Lightweight Clean Architecture, plain Python 3.11+, explicit dependency injection and minimal indirection. A human should be able to read, debug and change the code without learning a framework.
 
-This is the target architecture, not a claim that the existing scripts already conform. Migrate in approved, independently verified increments.
+This is the target architecture, not a claim that the existing scripts already conform. On the current merged baseline, dispatch and monitor remain script-based. Dispatcher PR #22 was closed unmerged; CI handoff PR #20 is not merged. Establish current behavior from the actual approved source revision. Migrate in approved, independently verified increments.
 
 ## Package structure
 
@@ -44,7 +44,7 @@ class DispatchUseCase:
     def execute(self, request: DispatchRequest) -> DispatchResult: ...
 ```
 
-Define genuine I/O ports near the consuming feature. Ports describe application needs, not technology. Use a Protocol only at an actual substitution boundary. Keep pure policies as functions where clearer. Prefer immutable typed dataclasses for boundary data and plain collections for local data. Do not pass argparse namespaces, HTTP responses or raw provider payloads through application contracts.
+Keep each use case cohesive around one meaningful operation (such as start, resume or status). Share small policies only when they have a clear responsibility. Define genuine I/O ports near the consuming feature. Ports describe application needs, not technology. Use a Protocol only at an actual substitution boundary. Keep pure policies as functions where clearer. Prefer immutable typed dataclasses for boundary data and plain collections for local data. Do not pass argparse namespaces, HTTP responses, raw provider payloads, untyped persistence records or storage layout details through application contracts. Persisted filenames, JSON serialization, filesystem operations and process/lock primitives belong in adapters. Application expresses lifecycle decisions through typed feature-local evidence and semantic operations. Preserve wire/storage formats at adapter and interface boundaries; do not create a generic repository or a port for every operation.
 
 ## Feature boundaries
 
