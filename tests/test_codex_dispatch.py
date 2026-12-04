@@ -575,3 +575,191 @@ def test_legacy_status_keeps_missing_terminal_model_failure(setup):
     assert response.returncode == 1
     assert "KeyError: 'model'" in response.stderr
     assert not response.stdout
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "start",
+        "resume",
+        "https-no-suffix",
+        "ssh",
+        "symlink",
+        "extra-fields",
+        "task",
+        "base",
+        "repository",
+        "branch",
+        "missing-worktree",
+        "nested-worktree",
+        "wrong-branch",
+        "wrong-origin",
+        "primary-worktree",
+        "dirty",
+        "ahead",
+        "ancestor",
+        "missing-record",
+        "malformed-record",
+        "list-record",
+        "missing-prompt",
+        "digest",
+        "session",
+        "prior",
+        "model",
+        "effort",
+        "record-before-prompt",
+        "prompt-before-session",
+        "session-before-prior",
+        "auth-before-model",
+    ]
+    + [
+        f"field:{name}"
+        for name in (
+            "task",
+            "repository",
+            "base",
+            "branch",
+            "worktree",
+            "model",
+            "effort",
+            "network",
+            "reviewer",
+            "operation",
+            "prompt_sha256",
+            "approved",
+        )
+    ],
+)
+def test_preflight_matches_approved_base_without_lifecycle_effects(setup, case):
+    import argparse
+    import runpy
+
+    from scripts import codex_dispatch as current
+
+    baseline = runpy.run_path(
+        str(SCRIPT.parents[1] / "tests/fixtures/preflight_baseline.py")
+    )["validate"]
+    args = argparse.Namespace(
+        command="start",
+        session=None,
+        **{
+            setup["opts"][i][2:]: setup["opts"][i + 1]
+            for i in range(0, len(setup["opts"]), 2)
+        },
+    )
+    record = setup["record"]
+    work = setup["work"]
+    repo = setup["tmp"] / "repo"
+    if case in (
+        "resume",
+        "session",
+        "prior",
+        "prompt-before-session",
+        "session-before-prior",
+    ):
+        args.command = "resume"
+        args.session = "11111111-1111-1111-1111-111111111111"
+        record.update(
+            operation="resume", session=args.session, prior_invocation="run-000001"
+        )
+    if case in ("task", "base", "repository", "branch"):
+        setattr(args, case, "!")
+        args.worktree = "missing"
+    elif case == "missing-worktree":
+        args.worktree = str(work / "missing")
+    elif case == "nested-worktree":
+        (work / "nested").mkdir()
+        args.worktree = str(work / "nested")
+    elif case == "symlink":
+        link = setup["tmp"] / "linked"
+        link.symlink_to(work, target_is_directory=True)
+        args.worktree = str(link)
+    elif case == "wrong-branch":
+        args.branch = "codex/other"
+    elif case in ("wrong-origin", "https-no-suffix", "ssh"):
+        origin = {
+            "wrong-origin": "https://github.com/other/repo.git",
+            "https-no-suffix": "https://github.com/test/repo",
+            "ssh": "git@github.com:test/repo.git",
+        }[case]
+        assert (
+            call("git", "remote", "set-url", "origin", origin, cwd=repo).returncode == 0
+        )
+    elif case == "primary-worktree":
+        assert call("git", "branch", "-m", "codex/primary", cwd=repo).returncode == 0
+        args.worktree, args.branch = str(repo), "codex/primary"
+    elif case == "dirty":
+        (work / "file").write_text("dirty")
+    elif case == "ahead":
+        assert (
+            call("git", "commit", "--allow-empty", "-m", "ahead", cwd=work).returncode
+            == 0
+        )
+    elif case == "ancestor":
+        args.session = "11111111-1111-1111-1111-111111111111"
+        args.command = "resume"
+        args.base = "f" * 40
+    elif case == "extra-fields":
+        record.update(
+            session=["ignored"], prior_invocation=False, extra={"ignored": True}
+        )
+    elif case in ("model", "effort"):
+        setattr(args, case, "!")
+        record[case] = "!"
+    elif case in ("session", "prompt-before-session", "session-before-prior"):
+        args.session = "!"
+        record["prior_invocation"] = None
+    elif case == "prior":
+        record["prior_invocation"] = 123
+    elif case == "digest":
+        record["prompt_sha256"] = "0" * 64
+    elif case.startswith("field:"):
+        record[case.split(":")[1]] = 1
+    elif case == "auth-before-model":
+        args.model = "!"
+    setup["auth"].write_text(json.dumps(record))
+    if case in ("missing-record", "record-before-prompt"):
+        setup["auth"].unlink()
+    elif case == "malformed-record":
+        setup["auth"].write_text("{")
+    elif case == "list-record":
+        setup["auth"].write_text("[]")
+    if case in ("missing-prompt", "record-before-prompt", "prompt-before-session"):
+        Path(args.prompt).unlink()
+
+    def outcome(validate):
+        try:
+            path, authority = validate(args)
+            return "ok", path, json.dumps(authority, sort_keys=True)
+        except (current.Refusal, OSError) as exc:
+            return type(exc), str(exc)
+
+    expected = outcome(baseline)
+    assert outcome(current.validate) == expected
+    assert not (setup["home"] / ".local/state/commander-dispatch").exists()
+    assert not (setup["tmp"] / "capture").exists()
+    if expected[0] != "ok":
+        result = dispatch(
+            setup,
+            args.command,
+            *[
+                item
+                for name in (
+                    "task",
+                    "repository",
+                    "base",
+                    "branch",
+                    "worktree",
+                    "model",
+                    "effort",
+                    "network",
+                    "prompt",
+                    "authorization",
+                )
+                for item in ("--" + name, getattr(args, name))
+            ],
+            *(["--session", args.session or "!"] if args.command == "resume" else []),
+        )
+        assert result.returncode == 1
+        assert not (setup["home"] / ".local/state/commander-dispatch").exists()
+        assert not (setup["tmp"] / "capture").exists()
