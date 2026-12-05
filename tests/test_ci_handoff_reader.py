@@ -670,6 +670,120 @@ def test_complete_notion_pagination_and_children_are_pinned(setup):
     assert outcome(s) is Outcome.RECONCILE
 
 
+@pytest.fixture
+def decision_history():
+    return {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "type": "child_page",
+        "child_page": {"title": "Decision History"},
+        "has_children": True,
+        "last_edited_time": "2026-12-04T00:00:00.000Z",
+    }
+
+
+def test_decision_history_does_not_require_reads_or_change_current_pin(
+    setup, decision_history
+):
+    s = setup
+    history = dict(
+        decision_history,
+        children=[
+            {
+                "type": "paragraph",
+                "paragraph": {"rich_text": [{"plain_text": "Superseded r0"}]},
+            }
+        ],
+    )
+    # A trusted pin creator may have preloaded history, while the reader only
+    # receives its link. Both must project the same current contract.
+    approved_pin = contract_digest([*s.blocks, history])
+    assert approved_pin == s.task_reader.digest
+    s.blocks.append(decision_history)
+    assert outcome(s) is Outcome.PASS
+
+    history["children"][0]["paragraph"]["rich_text"][0]["plain_text"] = (
+        "Historical correction"
+    )
+    history["last_edited_time"] = decision_history["last_edited_time"] = (
+        "2026-12-05T00:00:00.000Z"
+    )
+    assert contract_digest([s.blocks[0], history]) == approved_pin
+    assert outcome(s) is Outcome.PASS
+    # No child-page route is installed: an attempted history GET would fail.
+    assert {call[0] for call in s.notion.calls} == {f"/v1/pages/{PAGE}", s.blocks_url}
+
+    s.blocks[0]["heading_2"]["rich_text"][0]["plain_text"] += (
+        " changed current authority"
+    )
+    assert outcome(s) is Outcome.RECONCILE
+
+
+def test_history_on_later_page_preserves_complete_current_contract_pagination(
+    setup, decision_history
+):
+    s = setup
+    current = {
+        "id": "00000000-0000-0000-0000-000000000011",
+        "type": "paragraph",
+        "paragraph": {"rich_text": [{"plain_text": "Current AC"}]},
+        "has_children": False,
+    }
+    s.notion.routes[s.blocks_url].update(has_more=True, next_cursor="next")
+    next_page = {
+        "results": [decision_history, current],
+        "has_more": False,
+        "next_cursor": None,
+    }
+    s.notion.routes[s.blocks_url + "&start_cursor=next"] = next_page
+    s.task_reader.digest = contract_digest([*s.blocks, decision_history, current])
+    assert outcome(s) is Outcome.PASS
+    current["paragraph"]["rich_text"][0]["plain_text"] = "Changed current AC"
+    assert outcome(s) is Outcome.RECONCILE
+    next_page.update(has_more=True)  # Cannot accept partial pages after a history link.
+    with pytest.raises(EvidenceUnavailable):
+        read(s)
+
+
+def test_nested_history_is_excluded_but_ordinary_children_remain_authority(
+    setup, decision_history
+):
+    s = setup
+    current = {
+        "id": "00000000-0000-0000-0000-000000000011",
+        "type": "paragraph",
+        "paragraph": {"rich_text": [{"plain_text": "Current nested constraint"}]},
+        "has_children": False,
+    }
+    s.blocks[0]["has_children"] = True
+    s.notion.routes[f"/v1/blocks/{s.blocks[0]['id']}/children?page_size=100"] = {
+        "results": [decision_history, current],
+        "has_more": False,
+        "next_cursor": None,
+    }
+    expanded_history = dict(
+        decision_history, children=[{"type": "paragraph", "old": "decision"}]
+    )
+    s.task_reader.digest = contract_digest(
+        [dict(s.blocks[0], children=[expanded_history, current])]
+    )
+    assert outcome(s) is Outcome.PASS
+    current["paragraph"]["rich_text"][0]["plain_text"] = (
+        "Changed current nested constraint"
+    )
+    assert outcome(s) is Outcome.RECONCILE
+
+
+@pytest.mark.parametrize("change", ["has_children", "id"])
+def test_history_reference_still_requires_valid_immediate_block_metadata(
+    setup, decision_history, change
+):
+    s = setup
+    decision_history[change] = "malformed"
+    s.blocks.append(decision_history)
+    with pytest.raises(EvidenceUnavailable):
+        read(s)
+
+
 @pytest.mark.parametrize(
     "change",
     ["missing-cursor", "repeated-cursor", "incomplete", "duplicate-block", "children"],

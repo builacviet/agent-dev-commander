@@ -18,15 +18,36 @@ from commander.infrastructure.ci_handoff import (
 )
 
 
+def _current_contract(blocks: list[dict], depth: int = 0) -> list[dict]:
+    """Project contract blocks while excluding references to separate pages."""
+    if depth > 4:
+        raise EvidenceUnavailable("Contract nesting limit exceeded")
+    result = []
+    for value in sequence(blocks):
+        block = object_value(value).copy()
+        if text(block.get("type")) == "child_page":
+            continue
+        if "children" in block:
+            block["children"] = _current_contract(block["children"], depth + 1)
+        result.append(block)
+    return result
+
+
 def contract_digest(blocks: list[dict]) -> str:
-    """Digest the complete raw block tree, including IDs and child content.
+    """Pin the current contract using the same projection for creation and reads.
 
     Later integration must obtain this pin from the approved contract, never
-    compute an expected pin from an unverified current response.
+    compute an expected pin from an unverified current response. Separate
+    child_page references (including their metadata and any preloaded contents)
+    are excluded: Decision History is not current authority. Ordinary nested
+    contract blocks remain included, with complete pagination required.
     """
     return hashlib.sha256(
         json.dumps(
-            blocks, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            _current_contract(blocks),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
         ).encode()
     ).hexdigest()
 
@@ -89,8 +110,8 @@ class NotionTaskReader:
                 seen.add(identity)
                 if len(seen) > 500 or type(block.get("has_children")) is not bool:
                     raise EvidenceUnavailable("Incomplete or oversized contract")
-                text(block.get("type"))
-                if block["has_children"]:
+                kind = text(block.get("type"))
+                if block["has_children"] and kind != "child_page":
                     block["children"] = self._blocks(identity, budget, seen, depth + 1)
                 result.append(block)
             if page.get("has_more") is False and page.get("next_cursor") is None:
