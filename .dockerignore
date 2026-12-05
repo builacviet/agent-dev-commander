@@ -58,3 +58,5 @@ scripts/*
 !commander/infrastructure/ci_handoff/notion.py
 !commander/infrastructure/ci_handoff/reader.py
 !commander/infrastructure/ci_handoff/registry.py
+!commander/infrastructure/ci_handoff/transport.py
+!commander/infrastructure/ci_handoff/identity.py
