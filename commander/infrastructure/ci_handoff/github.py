@@ -9,9 +9,11 @@ from typing import Protocol
 from urllib.parse import urlencode
 
 from commander.application.ci_handoff.evidence import (
+    CompletedJobEvidence,
     EvidenceUnavailable,
     HandoffRequest,
     Job,
+    JobStep,
     PullRequest,
     Run,
     State,
@@ -37,7 +39,7 @@ class WorkflowTrust:
 
 @dataclass(frozen=True)
 class RunEventProof:
-    """Verified event provenance from later integration, not REST inference.
+    """Exact event provenance from the injected source, never REST inference.
 
     The source must establish the association and exact action for this attempt
     from trusted evidence. PR body, agent prose and REST event alone are invalid.
@@ -55,9 +57,15 @@ class RunEventProof:
 
 class IRunEventSource(Protocol):
     def read(
-        self, request: HandoffRequest, run_id: int, attempt: int, *, timeout: float
+        self,
+        request: HandoffRequest,
+        run_id: int,
+        attempt: int,
+        jobs: tuple[CompletedJobEvidence, ...],
+        *,
+        timeout: float,
     ) -> RunEventProof | None:
-        """Return independently verified evidence or None; no live source here."""
+        """Parse already-read evidence or return None; never fetch provider data."""
         ...
 
 
@@ -84,19 +92,23 @@ def _state(raw: dict) -> State:
     }.get(conclusion, State.AMBIGUOUS)
 
 
+def _lines(log: bytes) -> list[str]:
+    try:
+        return [
+            re.sub(r"^\d{4}-\d\d-\d\dT\S+\s+", "", line)
+            for line in log.decode("utf-8").splitlines()
+        ]
+    except UnicodeError:
+        raise EvidenceUnavailable("Malformed job log") from None
+
+
 def checkout(log: bytes, pr: int) -> tuple[str | None, str | None]:
     """Accept one actual checkout/log/Tested SHA sequence, with optional timestamps.
 
     Conflicting/repeated markers and truncated sequences cannot establish proof.
     The caller obtains a complete bounded log from the exact job endpoint.
     """
-    try:
-        lines = [
-            re.sub(r"^\d{4}-\d\d-\d\dT\S+\s+", "", line)
-            for line in log.decode("utf-8").splitlines()
-        ]
-    except UnicodeError:
-        raise EvidenceUnavailable("Malformed job log") from None
+    lines = _lines(log)
     checkouts = [
         line
         for line in lines
@@ -132,6 +144,102 @@ def checkout(log: bytes, pr: int) -> tuple[str | None, str | None]:
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or tested != [sha]:
         return None, None
     return sha, f"refs/pull/{pr}/merge"
+
+
+class JobLogEventSource:
+    """Parse the pinned workflow's output before any candidate execution.
+
+    Only reader-supplied complete required job logs are accepted. Shell source
+    echoes (including ANSI-prefixed source) cannot match an output marker.
+    """
+
+    def read(
+        self,
+        request: HandoffRequest,
+        run_id: int,
+        attempt: int,
+        jobs: tuple[CompletedJobEvidence, ...],
+        *,
+        timeout: float,
+    ) -> RunEventProof | None:
+        proofs = []
+        for job in jobs:
+            if (
+                job.run_id != run_id
+                or job.attempt != attempt
+                or job.name not in JOBS
+                or job.id <= 0
+            ):
+                raise EvidenceUnavailable("Wrong provenance job identity")
+            steps = job.steps
+            if (
+                len({step.number for step in steps}) != len(steps)
+                or tuple(step.number for step in steps)
+                != tuple(sorted(step.number for step in steps))
+                or [(step.number, step.name, step.state) for step in steps[:3]]
+                != [
+                    (1, "Set up job", State.SUCCESS),
+                    (2, "Run actions/checkout@v6", State.SUCCESS),
+                    (3, "Record CI provenance", State.SUCCESS),
+                ]
+                or sum(step.name == "Record CI provenance" for step in steps) != 1
+            ):
+                raise EvidenceUnavailable("CI provenance step not proven")
+            lines = _lines(job.log)
+            markers = [
+                i for i, line in enumerate(lines) if line.startswith("CI_PROVENANCE_")
+            ]
+            if len(markers) != 1:
+                raise EvidenceUnavailable("Missing or repeated CI provenance")
+            index = markers[0]
+            match = re.fullmatch(
+                r"CI_PROVENANCE_V1 ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) ([1-9][0-9]*) ([1-9][0-9]*) ([1-9][0-9]*) ([0-9a-f]{40}) ([0-9a-f]{40}) (pull_request) (opened|reopened|synchronize)",
+                lines[index],
+            )
+            if match is None:
+                raise EvidenceUnavailable("Malformed CI provenance")
+            repository, identity, number, pr, head, base, event, action = match.groups()
+            proof = RunEventProof(
+                int(identity),
+                int(number),
+                repository,
+                int(pr),
+                head,
+                base,
+                event,
+                action,
+            )
+            if (
+                proof.run_id,
+                proof.attempt,
+                proof.repository,
+                proof.pr,
+                proof.head,
+                proof.base,
+            ) != (
+                run_id,
+                attempt,
+                request.binding.repository,
+                request.pr,
+                request.head,
+                request.base,
+            ):
+                raise EvidenceUnavailable("Conflicting CI provenance")
+            sha, _ = checkout(job.log, proof.pr)
+            command = (
+                lines.index("[command]/usr/bin/git log -1 --format=%H") if sha else -1
+            )
+            if (
+                sha is None
+                or index <= command + 1
+                or index + 1 >= len(lines)
+                or lines[index + 1] != f"Tested SHA: {sha}"
+            ):
+                raise EvidenceUnavailable("CI provenance checkout sequence not proven")
+            proofs.append(proof)
+        if proofs and any(proof != proofs[0] for proof in proofs):
+            raise EvidenceUnavailable("Required jobs disagree on CI provenance")
+        return proofs[0] if proofs else None
 
 
 class GitHubEvidenceReader:
@@ -206,16 +314,22 @@ class GitHubEvidenceReader:
         workflow = budget.json(
             self.client, f"{root}/actions/workflows/{self.trust.workflow_id}"
         )
-        candidate = budget.json(
-            self.client, f"{root}/contents/{WORKFLOW}?ref={request.head}"
-        )
+
+        def pinned(sha: str) -> bool:
+            content = budget.json(self.client, f"{root}/contents/{WORKFLOW}?ref={sha}")
+            return (
+                content.get("path") == WORKFLOW
+                and content.get("sha") == self.trust.blob_sha
+                and content.get("type") == "file"
+            )
+
+        # Read each immutable revision once, even if multiple runs share it.
+        pins = {sha: pinned(sha) for sha in (request.base, request.head)}
         trusted = (
             workflow.get("id") == self.trust.workflow_id
             and workflow.get("path") == WORKFLOW
             and workflow.get("state") == "active"
-            and candidate.get("path") == WORKFLOW
-            and candidate.get("sha") == self.trust.blob_sha
-            and candidate.get("type") == "file"
+            and all(pins.values())
         )
         inventory = self._inventory(request, budget)
         runs = []
@@ -244,17 +358,8 @@ class GitHubEvidenceReader:
                     or object_value(association.get("base")).get("sha") != request.base
                 ):
                     raise EvidenceUnavailable("Conflicting run PR association")
-            proof = self.events.read(
-                request, identity, attempt, timeout=budget.remaining()
-            )
-            budget.remaining()
-            if proof is not None and type(proof) is not RunEventProof:
-                raise EvidenceUnavailable("Malformed run event proof")
-            if proof is not None and (
-                integer(proof.run_id) != identity or integer(proof.attempt) != attempt
-            ):
-                raise EvidenceUnavailable("Wrong event proof attempt")
             jobs = []
+            completed = []
             tested = set()
             for job in self._pages(
                 f"{root}/actions/runs/{identity}/attempts/{attempt}/jobs",
@@ -276,10 +381,40 @@ class GitHubEvidenceReader:
                         self.client,
                         f"{root}/actions/jobs/{integer(job.get('id'))}/logs",
                     )
+                    completed.append(
+                        CompletedJobEvidence(
+                            integer(job.get("id")),
+                            identity,
+                            attempt,
+                            name,
+                            tuple(
+                                JobStep(
+                                    integer(step.get("number")),
+                                    text(step.get("name")),
+                                    _state(step),
+                                )
+                                for step in (
+                                    object_value(item)
+                                    for item in sequence(job.get("steps", []))
+                                )
+                            ),
+                            log,
+                        )
+                    )
                     sha, ref = checkout(log, request.pr)
                     if sha is not None:
                         tested.add(sha)
                 jobs.append(Job(identity, attempt, JOBS[name], name, state, sha, ref))
+            proof = self.events.read(
+                request, identity, attempt, tuple(completed), timeout=budget.remaining()
+            )
+            budget.remaining()
+            if proof is not None and type(proof) is not RunEventProof:
+                raise EvidenceUnavailable("Malformed run event proof")
+            if proof is not None and (
+                integer(proof.run_id) != identity or integer(proof.attempt) != attempt
+            ):
+                raise EvidenceUnavailable("Wrong event proof attempt")
             merge = next(iter(tested)) if len(tested) == 1 else None
             parents = ()
             if merge is not None:
@@ -290,6 +425,8 @@ class GitHubEvidenceReader:
                     _sha(object_value(p).get("sha"))
                     for p in sequence(commit.get("parents"))
                 )
+                if merge not in pins:
+                    pins[merge] = pinned(merge)
             runs.append(
                 Run(
                     identity,
@@ -297,12 +434,12 @@ class GitHubEvidenceReader:
                     attempt,
                     proof.repository if proof else repository,
                     proof.pr if proof else 0,
-                    proof.head if proof else "",
+                    proof.head if proof else raw["head_sha"],
                     proof.base if proof else "",
                     WORKFLOW,
                     proof.event if proof else raw["event"],
                     proof.action if proof else "",
-                    trusted,
+                    trusted and (merge is None or pins[merge]),
                     _state(raw),
                     merge,
                     parents,
