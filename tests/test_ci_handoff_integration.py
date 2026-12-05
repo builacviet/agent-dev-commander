@@ -489,9 +489,10 @@ def test_partial_effect_journal_recovery_never_replays_uncertain_write(
         assert len(r.provider.writes) == before
 
 
+@pytest.mark.parametrize("concrete_source", [False, True])
 @pytest.mark.parametrize("resume", [False, True])
 def test_real_execution_scope_composed_post_exit_after_both_locks(
-    integrated, monkeypatch, resume
+    integrated, marker_setup, monkeypatch, resume, concrete_source
 ):
     r = integrated
     if resume:
@@ -517,6 +518,12 @@ def test_real_execution_scope_composed_post_exit_after_both_locks(
         r.s.run_dir.rmdir()
         assignment, candidate = r.assignment, r.candidate
     r.candidates.verify.return_value = candidate
+    if concrete_source:
+        from test_ci_handoff_source import configure
+
+        r.assignment = assignment
+        r.s.binding, r.s.request = candidate.request.binding, candidate.request
+        configure(r)
     monkeypatch.setattr(dispatch, "state_root", lambda _: r.s.tmp_path)
     monkeypatch.setattr(
         dispatch,

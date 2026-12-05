@@ -14,6 +14,7 @@ from commander.application.ci_handoff.effects import (
 )
 from commander.application.ci_handoff.evidence import (
     Binding,
+    Declaration,
     HandoffRequest,
     InvalidInput,
     Invocation,
@@ -88,7 +89,9 @@ def candidate():
     )
     snapshot = Snapshot(
         Invocation(binding, binding, True, State.SUCCESS, 0),
-        LocalHandoff(binding, HEAD, True, True, State.SUCCESS, State.SUCCESS),
+        LocalHandoff(
+            binding, HEAD, True, True, Declaration.COMPLETE, Declaration.COMPLETE
+        ),
         Publication(binding, 37, HEAD, True),
         PullRequest(REPO, 37, binding.branch, HEAD, "main", BASE, True),
         True,

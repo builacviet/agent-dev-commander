@@ -49,8 +49,8 @@ class ICandidateSource(Protocol):
         """Verify explicit current opt-in and exact completed invocation/session.
 
         Must bind the persisted outcome/result to this assignment, independently
-        establish local checks/AC acceptance/publication and reject supersession.
-        None means no authority. No production implementation is supplied here.
+        authenticate complete Coder declarations/publication and reject supersession.
+        None means no authority. Declarations are not independent verification.
         """
         ...
 
