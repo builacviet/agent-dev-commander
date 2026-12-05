@@ -115,7 +115,7 @@ def notices(plan: EffectPlan) -> tuple[Notice, Notice]:
     request, run = plan.request, plan.run
     pr = f"https://github.com/{request.binding.repository}/pull/{request.pr}"
     ci = f"https://github.com/{request.binding.repository}/actions/runs/{run.id}/attempts/{run.attempt}"
-    routing = f"{plan.event} {request.binding.task} {pr}\nHEAD {request.head}\n{ci}"
+    routing = f"{request.binding.task} {pr}\nHEAD {request.head}\n{ci}"
     details = "\n".join(
         f"{job.key}: {job.name}: {job.state}; checkout {job.checkout_sha} {job.checkout_ref}"
         for job in run.jobs
@@ -128,7 +128,7 @@ def notices(plan: EffectPlan) -> tuple[Notice, Notice]:
         f"{run.event}/{run.action}; tested merge {run.tested_merge}\n{details}\n"
         f"<!-- {marker} -->",
     )
-    notion = Notice(marker, f"{routing}\n{marker}")
+    notion = Notice(marker, f"{plan.event} {routing}\n{marker}")
     if len(github.body) > 65536 or len(notion.body) > 2000:
         raise ReconciliationRequired("Handoff notice exceeds provider limits")
     return github, notion

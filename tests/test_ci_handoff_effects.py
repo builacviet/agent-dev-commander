@@ -814,3 +814,77 @@ def test_wrong_status_property_blocks_all_effects(rig):
     page["properties"]["Status"]["id"] = "unapproved-id"
     rig.provider.page_patch = page
     assert rig.execute().event is None and not rig.provider.writes
+
+
+@pytest.mark.parametrize("verdict", [Outcome.PASS, Outcome.FAIL])
+def test_status_failure_leaves_only_ci_evidence_without_handoff_event(rig, verdict):
+    if verdict is Outcome.FAIL:
+        rig.fail_ci()
+    rig.provider.fail_before = "status"
+    result = rig.execute()
+    assert result.decision.outcome is verdict and result.event is None
+    assert rig.provider.status == "In Progress" and not rig.provider.notion_comments
+    body = rig.provider.github_comments[0]["body"]
+    assert body.startswith(f"CI {verdict}\n")
+    assert all(event.value not in body for event in HandoffEvent)
+    for evidence in (
+        "PERF-05D",
+        REPO,
+        HEAD,
+        BASE,
+        MERGE,
+        "100/attempts/1",
+        "Commander checks",
+        "Commander image smoke",
+    ):
+        assert evidence in body
+    # The unapplied Status intent still stops recovery without duplicate writes.
+    writes = rig.provider.writes[:]
+    journal = rig.journal.read_bytes()
+    assert rig.execute().event is None
+    assert rig.provider.writes == writes and rig.journal.read_bytes() == journal
+    assert len(rig.provider.github_comments) == 1
+
+
+@pytest.mark.parametrize(
+    "verdict,status,event",
+    [
+        (Outcome.PASS, "Review", HandoffEvent.READY_FOR_TL_REVIEW),
+        (Outcome.FAIL, "Blocked", HandoffEvent.CI_FAILED),
+    ],
+)
+def test_completed_handoff_event_reserved_for_final_routing_notice(
+    rig, verdict, status, event
+):
+    if verdict is Outcome.FAIL:
+        rig.fail_ci()
+
+    def check_preceding_effects(effect):
+        if effect == "notion_comment":
+            assert rig.provider.status == status
+            assert not rig.provider.notion_comments
+            assert len(rig.provider.github_comments) == 1
+            record = json.loads(rig.journal.read_text())
+            preceding = {item["step"]: item["phase"] for item in record["progress"]}
+            assert preceding["status"] == "done"
+            assert preceding["github_comment"] == "done"
+            if verdict is Outcome.PASS:
+                assert not rig.provider.draft and preceding["ready"] == "done"
+
+    rig.provider.before_write = check_preceding_effects
+    result = rig.execute()
+    assert result.decision.outcome is verdict and result.event is event
+    github = rig.provider.github_comments[0]["body"]
+    notion = rig.provider.notion_comments[0]["rich_text"][0]["plain_text"]
+    assert github.startswith(f"CI {verdict}\n")
+    assert all(value.value not in github for value in HandoffEvent)
+    assert notion.startswith(f"{event} PERF-05D ")
+    marker = notion.splitlines()[-1]
+    assert github.endswith(f"<!-- {marker} -->")
+    assert rig.provider.writes == (
+        (["ready"] if verdict is Outcome.PASS else [])
+        + ["github_comment", "status", "notion_comment"]
+    )
+    # Same marker/content and completed journal are adopted without mutation.
+    writes = rig.provider.writes[:]
+    assert rig.execute() == result and rig.provider.writes == writes
