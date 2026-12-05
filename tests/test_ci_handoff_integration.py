@@ -662,3 +662,75 @@ def test_new_invocation_after_poll_does_not_overwrite_old_observation(integrated
     assert not r.writes
     record = json.loads((r.s.run_dir / "ci-handoff-observation.json").read_text())
     assert record["observation"]["phase"] == "polling"
+
+
+@pytest.mark.parametrize("verdict", ["pass", "fail"])
+@pytest.mark.parametrize("path_kind", ["sibling", "alias", "relative", "traversal"])
+def test_completed_result_must_match_candidate_invocation(
+    integrated, verdict, path_kind
+):
+    r = integrated
+    if verdict == "fail":
+        r.s.run["conclusion"] = "failure"
+        r.s.jobs[0]["conclusion"] = "failure"
+    if path_kind == "sibling":
+        reference = str(r.s.run_dir.with_name("run-000000"))
+    elif path_kind == "alias":
+        alias = r.s.run_dir.with_name("alias")
+        alias.symlink_to(r.s.run_dir, target_is_directory=True)
+        reference = str(alias)
+    elif path_kind == "relative":
+        reference = r.s.run_dir.name
+    else:
+        reference = str(r.s.run_dir / ".." / r.s.run_dir.name)
+    r.result = replace(r.result, log_directory=reference)
+    result = observe(r)
+    assert result.observation is None
+    assert not r.writes
+    assert not r.s.github.calls and not r.s.notion.calls
+    assert not list(r.s.run_dir.glob("ci-handoff*"))
+
+
+@pytest.mark.parametrize("verdict", ["pass", "fail"])
+@pytest.mark.parametrize("error", [ReconciliationRequired, OSError, KeyboardInterrupt])
+def test_final_observation_refusal_never_claims_unsaved_completion(
+    integrated, verdict, error
+):
+    r = integrated
+    if verdict == "fail":
+        r.s.run["conclusion"] = "failure"
+        r.s.jobs[0]["conclusion"] = "failure"
+    save = r.operation.observations.save
+    calls = 0
+
+    def refuse_final(candidate, observation):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise error("synthetic final persistence refusal")
+        save(candidate, observation)
+
+    r.operation.observations.save = refuse_final
+    result = observe(r)
+    durable = FileObservationStore(r.s.tmp_path).load(r.candidate)
+    assert durable.phase is ObservationPhase.EFFECTS
+    assert result.observation == durable
+    assert result.observation.handoff is None
+    assert (
+        "Interrupted" if error is KeyboardInterrupt else "reconciliation"
+    ) in result.reason
+    journal = (r.s.run_dir / "ci-handoff.json").read_bytes()
+    writes = list(r.writes)
+    # Explicit recovery rechecks exact evidence and adopts completed journal steps.
+    r.operation = post_exit_dependencies(
+        r.inputs, monotonic=r.s.clock.now, sleep=r.s.clock.sleep
+    )
+    recovered = observe(r)
+    assert recovered.observation.phase is ObservationPhase.COMPLETE
+    assert recovered.observation.handoff.event is (
+        HandoffEvent.READY_FOR_TL_REVIEW
+        if verdict == "pass"
+        else HandoffEvent.CI_FAILED
+    )
+    assert r.writes == writes
+    assert (r.s.run_dir / "ci-handoff.json").read_bytes() == journal

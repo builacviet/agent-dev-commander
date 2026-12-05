@@ -37,6 +37,7 @@ from commander.application.ci_handoff.post_exit import (
     ObservationPhase,
     PostExitCandidate,
 )
+from commander.application.dispatch.execution import ExecutionResult
 from commander.infrastructure.ci_handoff import ReadBudget, decode_json
 from commander.infrastructure.ci_handoff.registry import RegistryReader
 from commander.infrastructure.dispatch.execution import atomic, authority_record, now
@@ -246,6 +247,24 @@ class FileObservationStore:
             / candidate.request.binding.invocation
             / "ci-handoff-observation.json"
         )
+
+    def verify_result(
+        self, candidate: PostExitCandidate, result: ExecutionResult
+    ) -> None:
+        validate_request(candidate.request)
+        try:
+            directory = Path(result.log_directory)
+            if (
+                not directory.is_absolute()
+                or str(directory) != result.log_directory
+                or directory != self._path(candidate).parent
+            ):
+                raise ReconciliationRequired("Completed result invocation mismatch")
+            # Also reject symlink aliases/ancestors, non-directories and unsafe
+            # ownership/modes, even when the supplied path text matches.
+            _safe(directory, directory=True)
+        except (OSError, ValueError):
+            raise ReconciliationRequired("Completed result path unavailable") from None
 
     def _verify_invocation(self, candidate: PostExitCandidate) -> None:
         request = candidate.request

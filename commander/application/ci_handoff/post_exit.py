@@ -70,6 +70,16 @@ class Observation:
 
 
 class IObservationStore(Protocol):
+    def verify_result(
+        self, candidate: PostExitCandidate, result: ExecutionResult
+    ) -> None:
+        """Independently match the completed result to this exact invocation.
+
+        Path interpretation and filesystem safety belong to the adapter. Refuse
+        mismatches before observation writes or provider requests.
+        """
+        ...
+
     def load(self, candidate: PostExitCandidate) -> Observation | None:
         """Read only the latest exact invocation; reject unsafe/conflicting state."""
         ...
@@ -147,34 +157,38 @@ class PostExitHandoff:
                 )
             ):
                 raise EvidenceUnavailable("Opt-in binding changed")
+            self.observations.verify_result(candidate, result)
             self.observations.load(candidate)
-            observation = Observation(
+            next_observation = Observation(
                 ObservationPhase.POLLING, Decision(Outcome.PENDING, "Awaiting evidence")
             )
             # Establish writable observation before any polling or new effects.
-            self.observations.save(candidate, observation)
+            self.observations.save(candidate, next_observation)
+            observation = next_observation
             decision = self.poll.execute(candidate.request)
             phase = (
                 ObservationPhase.EFFECTS
                 if decision.outcome in (Outcome.PASS, Outcome.FAIL)
                 else ObservationPhase.INCOMPLETE
             )
-            observation = Observation(phase, decision)
-            self.observations.save(candidate, observation)
+            next_observation = Observation(phase, decision)
+            self.observations.save(candidate, next_observation)
+            observation = next_observation
             if phase is ObservationPhase.EFFECTS:
                 # CompleteHandoff reads fresh evidence and reconciles its own journal.
                 # A previous observation is never passed as proof or replay authority.
                 handoff = self.complete.execute(
                     candidate.request, revision=candidate.pins.revision
                 )
-                observation = Observation(
+                next_observation = Observation(
                     ObservationPhase.COMPLETE
                     if handoff.event is not None
                     else ObservationPhase.INCOMPLETE,
                     handoff.decision,
                     handoff,
                 )
-                self.observations.save(candidate, observation)
+                self.observations.save(candidate, next_observation)
+                observation = next_observation
             return PostExitResult(observation, "Observation persisted")
         except (EvidenceUnavailable, ValueError, OSError):
             return PostExitResult(
