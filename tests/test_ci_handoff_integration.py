@@ -489,9 +489,11 @@ def test_partial_effect_journal_recovery_never_replays_uncertain_write(
         assert len(r.provider.writes) == before
 
 
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("concrete_source", [False, True])
 @pytest.mark.parametrize("resume", [False, True])
 def test_real_execution_scope_composed_post_exit_after_both_locks(
-    integrated, monkeypatch, resume
+    integrated, marker_setup, monkeypatch, resume, concrete_source, failed
 ):
     r = integrated
     if resume:
@@ -517,6 +519,16 @@ def test_real_execution_scope_composed_post_exit_after_both_locks(
         r.s.run_dir.rmdir()
         assignment, candidate = r.assignment, r.candidate
     r.candidates.verify.return_value = candidate
+    if concrete_source:
+        from test_ci_handoff_source import configure
+
+        r.assignment = assignment
+        r.s.binding, r.s.request = candidate.request.binding, candidate.request
+        configure(r)
+        assert "merged" not in r.list_pr
+        assert r.list_pr is not r.s.pr
+    if failed:
+        r.s.run["conclusion"] = r.s.jobs[0]["conclusion"] = "failure"
     monkeypatch.setattr(dispatch, "state_root", lambda _: r.s.tmp_path)
     monkeypatch.setattr(
         dispatch,
@@ -578,14 +590,16 @@ def test_real_execution_scope_composed_post_exit_after_both_locks(
             preflight, dispatch.FileExecutionScope(), r.operation
         ).execute(StartAssignment(**values))
     assert result.exit_code == 0
-    assert len(r.writes) == 4
+    assert len(r.writes) == (3 if failed else 4)
     directory = (
         r.s.tmp_path
         / candidate.request.binding.task
         / candidate.request.binding.invocation
     )
     observation = FileObservationStore(r.s.tmp_path).load(candidate)
-    assert observation.handoff.event is HandoffEvent.READY_FOR_TL_REVIEW
+    assert observation.handoff.event is (
+        HandoffEvent.CI_FAILED if failed else HandoffEvent.READY_FOR_TL_REVIEW
+    )
     assert directory.name == candidate.request.binding.invocation
 
 

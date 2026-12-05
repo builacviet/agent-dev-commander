@@ -124,6 +124,7 @@ def notices(plan: EffectPlan) -> tuple[Notice, Notice]:
     github = Notice(
         marker,
         f"CI {plan.verdict}\n{routing}\nRepository {request.binding.repository}\n"
+        "Local checks/self-review: authenticated Coder declaration; TL review pending.\n"
         f"Base {request.base}\nRun {run.id} attempt {run.attempt}; "
         f"{run.event}/{run.action}; tested merge {run.tested_merge}\n{details}\n"
         f"<!-- {marker} -->",

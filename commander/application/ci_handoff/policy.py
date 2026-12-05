@@ -10,6 +10,7 @@ from typing import get_args, get_origin
 
 from commander.application.ci_handoff.evidence import (
     Decision,
+    Declaration,
     HandoffRequest,
     InvalidInput,
     Outcome,
@@ -87,8 +88,8 @@ def decide(request: HandoffRequest, snapshot: Snapshot) -> Decision:
         or local.head != request.head
         or not local.clean
         or not local.complete
-        or local.verification is not State.SUCCESS
-        or local.acceptance is not State.SUCCESS
+        or local.checks is not Declaration.COMPLETE
+        or local.self_review is not Declaration.COMPLETE
         or publication.binding != request.binding
         or publication.pr != request.pr
         or publication.head != request.head
