@@ -6,6 +6,7 @@ import pytest
 
 from commander.application.ci_handoff.evidence import (
     Binding,
+    Declaration,
     EvidenceUnavailable,
     HandoffRequest,
     InvalidInput,
@@ -57,7 +58,9 @@ def candidate():
     )
     snapshot = Snapshot(
         Invocation(binding, binding, True, State.SUCCESS, 0),
-        LocalHandoff(binding, HEAD, True, True, State.SUCCESS, State.SUCCESS),
+        LocalHandoff(
+            binding, HEAD, True, True, Declaration.COMPLETE, Declaration.COMPLETE
+        ),
         Publication(binding, 34, HEAD, True),
         PullRequest(REPO, 34, binding.branch, HEAD, "main", BASE, True),
         True,
@@ -99,8 +102,8 @@ def test_exact_commander_pass(candidate, action):
         ("local", {"clean": False}),
         ("local", {"complete": False}),
         ("local", {"head": OTHER}),
-        ("local", {"verification": State.PENDING}),
-        ("local", {"acceptance": State.FAILURE}),
+        ("local", {"checks": Declaration.INCOMPLETE}),
+        ("local", {"self_review": Declaration.FAILED}),
         ("publication", {"pr": 35}),
         ("publication", {"head": OTHER}),
         ("publication", {"confirmed": False}),

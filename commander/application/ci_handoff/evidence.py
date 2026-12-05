@@ -64,20 +64,26 @@ class Invocation:
     exit_code: int | None
 
 
+class Declaration(StrEnum):
+    COMPLETE = "COMPLETE"
+    INCOMPLETE = "INCOMPLETE"
+    FAILED = "FAILED"
+
+
 @dataclass(frozen=True)
 class LocalHandoff:
-    """Verified local evidence, not values parsed from a Coder success message.
+    """Authenticated Coder declaration; never independent PASS or TL acceptance.
 
-    A future reader must establish complete AC/local-check evidence for this
-    exact binding and candidate; exit zero is not verification or acceptance.
+    Authorship establishes who declared checks and review, not that commands ran
+    or that same-UID invocation files are tamper resistant.
     """
 
     binding: Binding
     head: str
     clean: bool
     complete: bool
-    verification: State
-    acceptance: State
+    checks: Declaration
+    self_review: Declaration
 
 
 @dataclass(frozen=True)

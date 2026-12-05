@@ -296,6 +296,8 @@ class GitHubReadClient:
         root = "/repos/" + self.identity.repository
         suffix = path.removeprefix(root)
         routes = (
+            (r"/pulls", {"state", "head", "base", "per_page", "page"}),
+            (r"/issues/[1-9][0-9]*/comments", {"per_page", "page"}),
             (
                 r"/pulls/[1-9][0-9]*|/git/ref/heads/main|/git/commits/[0-9a-f]{40}|/actions/workflows/[1-9][0-9]*|/actions/jobs/[1-9][0-9]*/logs",
                 set(),
@@ -321,6 +323,20 @@ class GitHubReadClient:
         if allowed is None:
             raise EvidenceUnavailable("Unapproved GitHub resource")
         _query(query, allowed)
+        if suffix == "/pulls" and (
+            set(query) != {"state", "head", "base", "per_page", "page"}
+            or query["state"] != "open"
+            or query["base"] != "main"
+            or not re.fullmatch(
+                r"builacviet:codex/[A-Za-z0-9][A-Za-z0-9._-]{0,100}", query["head"]
+            )
+        ):
+            raise EvidenceUnavailable("Exact assigned branch discovery required")
+        if re.fullmatch(r"/issues/[1-9][0-9]*/comments", suffix) and set(query) != {
+            "per_page",
+            "page",
+        }:
+            raise EvidenceUnavailable("Bounded comment pagination required")
         headers = self.identity.headers()
         reply = checked_exchange(
             self.exchange,

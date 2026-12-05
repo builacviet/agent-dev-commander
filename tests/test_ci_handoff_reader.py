@@ -14,6 +14,7 @@ import pytest
 
 from commander.application.ci_handoff.evidence import (
     Binding,
+    Declaration,
     EvidenceUnavailable,
     HandoffRequest,
     InvalidInput,
@@ -105,8 +106,8 @@ class Verified:
     def __init__(self, evidence):
         self.evidence = evidence
 
-    def read(self, request, *, timeout):
-        assert 0 < timeout <= 15
+    def read(self, request, *, budget):
+        assert 0 < budget.remaining() <= 15
         return self.evidence
 
 
@@ -238,7 +239,9 @@ def setup(tmp_path):
     verified = Verified(
         (
             Invocation(binding, binding, True, State.SUCCESS, 0),
-            LocalHandoff(binding, HEAD, True, True, State.SUCCESS, State.SUCCESS),
+            LocalHandoff(
+                binding, HEAD, True, True, Declaration.COMPLETE, Declaration.COMPLETE
+            ),
             Publication(binding, 34, HEAD, True),
         )
     )
@@ -841,9 +844,9 @@ def test_verified_sources_are_required_independently_of_exit_zero(setup, change)
         elif change == "invocation":
             inv = replace(inv, terminal=State.FAILURE)
         elif change == "acceptance":
-            local = replace(local, acceptance=State.AMBIGUOUS)
+            local = replace(local, self_review=Declaration.INCOMPLETE)
         elif change == "checks":
-            local = replace(local, verification=State.FAILURE)
+            local = replace(local, checks=Declaration.FAILED)
         elif change == "incomplete":
             local = replace(local, complete=False)
         elif change == "publication":

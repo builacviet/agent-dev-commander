@@ -8,13 +8,13 @@ from dataclasses import replace
 from typing import Protocol
 
 from commander.application.ci_handoff.evidence import (
+    Declaration,
     EvidenceUnavailable,
     HandoffRequest,
     Invocation,
     LocalHandoff,
     Publication,
     Snapshot,
-    State,
     TransientReadError,
 )
 from commander.application.ci_handoff.policy import validate_request
@@ -26,15 +26,12 @@ from commander.infrastructure.ci_handoff.registry import RegistryReader
 
 class IVerifiedHandoffSource(Protocol):
     def read(
-        self, request: HandoffRequest, *, timeout: float
+        self, request: HandoffRequest, *, budget: ReadBudget
     ) -> tuple[Invocation, LocalHandoff, Publication] | None:
-        """Supply independently verified current evidence for the exact binding.
+        """Authenticate the current declaration/publication using the shared budget.
 
-        Integration must authenticate current authorization/latest invocation,
-        local checks/AC acceptance and confirmed publication independently of
-        exit code, agent text and PR body. None means these sources are absent.
-        There is no live implementation or new persistence format in this task.
-        Any later I/O implementation must enforce the supplied remaining budget.
+        Local declarations do not prove independent local PASS or TL acceptance.
+        None means no authorized complete source; no new persistence is required.
         """
         ...
 
@@ -74,13 +71,13 @@ class EvidenceReader:
         current = self.notion.current(request.binding.task, budget)
         pr = self.github.pull_request(request, budget)
         runs = self.github.runs(request, budget)
+        supplied = self.verified.read(request, budget=budget)
+        budget.remaining()
         if self.registry.read(request, budget) != observed:
             raise EvidenceUnavailable("Registry changed during observation")
         if self.github.pull_request(request, budget) != pr:
             raise EvidenceUnavailable("PR changed during observation")
         current = self.notion.current(request.binding.task, budget) and current
-        supplied = self.verified.read(request, timeout=budget.remaining())
-        budget.remaining()
         if supplied is None:
             return Snapshot(
                 Invocation(
@@ -95,8 +92,8 @@ class EvidenceReader:
                     observed.head,
                     observed.clean,
                     False,
-                    State.AMBIGUOUS,
-                    State.AMBIGUOUS,
+                    Declaration.INCOMPLETE,
+                    Declaration.INCOMPLETE,
                 ),
                 Publication(observed.binding, request.pr, request.head, False),
                 pr,

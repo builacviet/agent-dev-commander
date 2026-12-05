@@ -14,12 +14,14 @@ from commander.application.ci_handoff.evidence import (
     HandoffRequest,
     State,
 )
+from commander.application.dispatch.preflight import VerifiedAssignment
 from commander.infrastructure.ci_handoff import (
     ReadBudget,
     decode_json,
     object_value,
     text,
 )
+from commander.infrastructure.dispatch.execution import authority_record
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,29 @@ class RegistryReader:
             raise EvidenceUnavailable("Registry record unavailable") from None
         budget.charge(data, 1024 * 1024)
         return data
+
+    def verify_assignment(
+        self,
+        request: HandoffRequest,
+        assignment: VerifiedAssignment,
+        budget: ReadBudget,
+    ) -> None:
+        path = (
+            self.root
+            / request.binding.task
+            / request.binding.invocation
+            / "invocation.json"
+        )
+        meta = object_value(decode_json(self._read(path, budget)))
+        if any(
+            type(meta.get(key)) is not type(value) or meta.get(key) != value
+            for key, value in authority_record(assignment).items()
+        ):
+            raise EvidenceUnavailable("Invocation authority binding changed")
+        if assignment.session is None and (
+            "session" in meta or "prior_invocation" in meta
+        ):
+            raise EvidenceUnavailable("Unexpected resume authority")
 
     def read(self, request: HandoffRequest, budget: ReadBudget) -> RegistryObservation:
         binding = request.binding

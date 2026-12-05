@@ -20,9 +20,14 @@ from commander.application.ci_handoff.post_exit import (
 from commander.infrastructure.ci_handoff.github import (
     GitHubEvidenceReader,
     IRunEventSource,
+    JobLogEventSource,
     WorkflowTrust,
 )
 from commander.infrastructure.ci_handoff.github_effects import GitHubEffects
+from commander.infrastructure.ci_handoff.handoff_source import (
+    AuthorizedHandoffSource,
+    InvocationOptIn,
+)
 from commander.infrastructure.ci_handoff.identity import (
     GitHubIdentity,
     NotionIdentity,
@@ -52,7 +57,7 @@ from commander.infrastructure.ci_handoff.transport import (
 class OfflineHandoffInputs:
     """Explicit injected dependencies, not an environment/live activation switch.
 
-    Production evidence sources and credential isolation remain unimplemented.
+    This seam retains fake sources; credential isolation remains unverified.
     Caller supplies independently verified pins, sources and authenticated
     dedicated identities; this factory never authenticates or reads secrets.
     """
@@ -142,4 +147,83 @@ def post_exit_dependencies(
         PollHandoff(reader, monotonic, sleep),
         CompleteHandoff(reader, github, notion, FileEffectScope(inputs.root)),
         FileObservationStore(inputs.root),
+    )
+
+
+@dataclass(frozen=True)
+class AuthorizedHandoffInputs:
+    """Trusted explicit inputs; authentication belongs to the approved launcher.
+
+    No env lookup, secret read, authentication or CLI activation. The launcher
+    must separately prove credential/authority isolation before live use.
+    Existing authenticate_github/authenticate_notion supply the provider inputs.
+    """
+
+    root: Path
+    pins: HandoffPins
+    opt_in: InvocationOptIn | None
+    github: GitHubIdentity
+    notion: NotionIdentity
+    exchange: IHttpExchange
+    approved_blocks: frozenset[str] = frozenset()
+    trusted_log_hosts: frozenset[str] = frozenset()
+
+
+def authorized_post_exit_dependencies(
+    inputs: AuthorizedHandoffInputs | None = None,
+    *,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> PostExitHandoff | None:
+    if inputs is None:
+        return None
+    if type(inputs) is not AuthorizedHandoffInputs:
+        raise EvidenceUnavailable("Explicit authorized handoff inputs required")
+    if inputs.opt_in is None:
+        return None
+    # Construct only: eligible post-exit invocation is checked before any GET.
+    pins = inputs.pins
+    validate_pins(pins)
+    events = JobLogEventSource()
+    github = GitHubEvidenceReader(
+        GitHubReadClient(
+            inputs.github,
+            exchange=inputs.exchange,
+            trusted_log_hosts=inputs.trusted_log_hosts,
+            clock=monotonic,
+        ),
+        WorkflowTrust(pins.workflow_id, pins.workflow_blob),
+        events,
+    )
+    notion = NotionTaskReader(
+        NotionReadClient(
+            inputs.notion,
+            page=pins.page,
+            approved_blocks=inputs.approved_blocks,
+            exchange=inputs.exchange,
+            clock=monotonic,
+        ),
+        pins.page,
+        revision_heading=pins.revision_heading,
+        approved_digest=pins.revision,
+        eligible_statuses=frozenset({"In Progress", "Review", "Blocked"}),
+    )
+    source = AuthorizedHandoffSource(
+        inputs.root, pins, inputs.opt_in, github, notion, monotonic
+    )
+    return post_exit_dependencies(
+        OfflineHandoffInputs(
+            inputs.root,
+            pins,
+            inputs.github,
+            inputs.notion,
+            inputs.exchange,
+            source,
+            source,
+            events,
+            inputs.approved_blocks,
+            inputs.trusted_log_hosts,
+        ),
+        monotonic=monotonic,
+        sleep=sleep,
     )
