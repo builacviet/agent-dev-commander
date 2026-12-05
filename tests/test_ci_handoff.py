@@ -205,11 +205,11 @@ def test_missing_pending_cancelled_and_exact_failure_are_distinct(candidate):
         decide(request, replace(snapshot, runs_complete=False)).outcome
         is Outcome.RECONCILE
     )
-    assert decide(request, changed_run(snapshot, jobs=())).outcome is Outcome.PENDING
+    assert decide(request, changed_run(snapshot, jobs=())).outcome is Outcome.RECONCILE
     pending = changed_job(
         snapshot, state=State.PENDING, checkout_sha=None, checkout_ref=None
     )
-    assert decide(request, pending).outcome is Outcome.PENDING
+    assert decide(request, pending).outcome is Outcome.RECONCILE
     pending = changed_run(pending, state=State.PENDING)
     assert decide(request, pending).outcome is Outcome.PENDING
     no_checkout = changed_run(pending, tested_merge=None, merge_parents=(), jobs=())
@@ -522,3 +522,53 @@ def test_backwards_clock_fails_closed(candidate):
     )
     assert result.outcome is Outcome.UNAVAILABLE
     assert reader.calls == []
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "duplicate",
+        "wrong-attempt",
+        "cancelled",
+        "checkout",
+        "parents",
+        "partial-proof",
+        "untrusted",
+        "wrong-head",
+    ],
+)
+def test_absent_event_pending_still_rejects_known_conflicts(candidate, mutation):
+    request, snapshot = candidate
+    pending = changed_run(
+        snapshot,
+        state=State.PENDING,
+        pr=0,
+        base="",
+        action="",
+        tested_merge=None,
+        merge_parents=(),
+        jobs=(),
+    )
+    job = replace(
+        snapshot.runs[0].jobs[0],
+        state=State.PENDING,
+        checkout_sha=None,
+        checkout_ref=None,
+    )
+    if mutation == "duplicate":
+        pending = changed_run(pending, jobs=(job, job))
+    elif mutation == "wrong-attempt":
+        pending = changed_run(pending, jobs=(replace(job, attempt=job.attempt + 1),))
+    elif mutation == "cancelled":
+        pending = changed_run(pending, jobs=(replace(job, state=State.CANCELLED),))
+    elif mutation == "checkout":
+        pending = changed_run(pending, jobs=(replace(job, checkout_sha=HEAD),))
+    elif mutation == "parents":
+        pending = changed_run(pending, merge_parents=(BASE, HEAD))
+    elif mutation == "partial-proof":
+        pending = changed_run(pending, pr=request.pr)
+    elif mutation == "untrusted":
+        pending = changed_run(pending, trusted_workflow=False)
+    else:
+        pending = changed_run(pending, head="d" * 40)
+    assert decide(request, pending).outcome is Outcome.RECONCILE

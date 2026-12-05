@@ -18,6 +18,7 @@ from test_ci_handoff_reader import (
     REPO,
     WORKFLOW_ID,
 )
+from test_ci_handoff_reader import marker_setup as marker_setup  # noqa: PLC0414 -- pytest fixture export
 from test_ci_handoff_reader import setup as setup  # noqa: PLC0414 -- pytest fixture export
 
 from commander.application.ci_handoff.effects import (
@@ -734,3 +735,24 @@ def test_final_observation_refusal_never_claims_unsaved_completion(
     )
     assert r.writes == writes
     assert (r.s.run_dir / "ci-handoff.json").read_bytes() == journal
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_real_marker_parser_in_offline_composition(integrated, marker_setup, failed):
+    from commander.infrastructure.ci_handoff.github import JobLogEventSource
+
+    r, s = integrated, marker_setup
+    r.inputs = replace(r.inputs, events=JobLogEventSource())
+    r.operation = post_exit_dependencies(
+        r.inputs, monotonic=s.clock.now, sleep=s.clock.sleep
+    )
+    if failed:
+        s.run["conclusion"] = s.jobs[0]["conclusion"] = "failure"
+    result = observe(r)
+    assert result.observation.decision.outcome is (
+        Outcome.FAIL if failed else Outcome.PASS
+    )
+    assert result.observation.handoff.event is (
+        HandoffEvent.CI_FAILED if failed else HandoffEvent.READY_FOR_TL_REVIEW
+    )
+    assert r.writes  # Only the existing fully fake exchange; no provider access.

@@ -127,24 +127,24 @@ def decide(request: HandoffRequest, snapshot: Snapshot) -> Decision:
     def result(outcome: Outcome, reason: str) -> Decision:
         return Decision(outcome, reason, run.id, run.attempt, run.tested_merge)
 
+    absent = run.pr == 0 and run.base == "" and run.action == ""
     if (
         run.repository != REPOSITORY
-        or run.pr != request.pr
+        or (not absent and run.pr != request.pr)
         or run.head != request.head
-        or run.base != request.base
+        or (not absent and run.base != request.base)
         or run.workflow != WORKFLOW
         or run.event != "pull_request"
-        or run.action not in ("opened", "reopened", "synchronize")
+        or (not absent and run.action not in ("opened", "reopened", "synchronize"))
         or not run.trusted_workflow
     ):
         return result(Outcome.RECONCILE, "Wrong or stale workflow provenance")
     if run.state in (State.CANCELLED, State.AMBIGUOUS):
         return result(Outcome.RECONCILE, "Run cancelled or ambiguous")
     if run.tested_merge is None:
-        if run.state is State.PENDING and not run.merge_parents:
-            return result(Outcome.PENDING, "Merge checkout evidence not yet available")
-        return result(Outcome.RECONCILE, "Missing tested merge evidence")
-    if (
+        if run.merge_parents:
+            return result(Outcome.RECONCILE, "Parents without tested merge")
+    elif (
         not _sha(run.tested_merge)
         or run.tested_merge in (request.head, request.base)
         or run.merge_parents != (request.base, request.head)
@@ -158,15 +158,14 @@ def decide(request: HandoffRequest, snapshot: Snapshot) -> Decision:
             required[job.key] = job
         elif job.name in REQUIRED_JOBS.values():
             return result(Outcome.RECONCILE, "Conflicting required job key")
-    if len(required) != len(REQUIRED_JOBS):
-        return result(Outcome.PENDING, "Required jobs missing")
     for job in required.values():
         if job.run_id != run.id or job.attempt != run.attempt:
             return result(Outcome.RECONCILE, "Required job belongs to another attempt")
         if job.state in (State.CANCELLED, State.AMBIGUOUS):
             return result(Outcome.RECONCILE, "Required job cancelled or ambiguous")
         if job.state is not State.PENDING and (
-            job.checkout_sha != run.tested_merge
+            run.tested_merge is None
+            or job.checkout_sha != run.tested_merge
             or job.checkout_ref != f"refs/pull/{request.pr}/merge"
         ):
             return result(Outcome.RECONCILE, "Required job checkout not proven")
@@ -176,12 +175,16 @@ def decide(request: HandoffRequest, snapshot: Snapshot) -> Decision:
         ):
             return result(Outcome.RECONCILE, "Conflicting pending checkout")
     states = tuple(job.state for job in required.values())
+    if absent and any(job.state is not State.PENDING for job in required.values()):
+        return result(Outcome.RECONCILE, "Completed job lacks event proof")
     if run.state is State.PENDING:
         return result(Outcome.PENDING, "Run still pending")
+    if absent or run.tested_merge is None:
+        return result(Outcome.RECONCILE, "Missing terminal provenance")
+    if len(required) != len(REQUIRED_JOBS) or State.PENDING in states:
+        return result(Outcome.RECONCILE, "Incomplete terminal job inventory")
     if run.state is State.FAILURE and State.FAILURE in states:
         return result(Outcome.FAIL, "Exact required job failure")
     if run.state is State.SUCCESS and all(state is State.SUCCESS for state in states):
         return result(Outcome.PASS, "Both required jobs passed on exact merge")
-    if State.PENDING in states:
-        return result(Outcome.PENDING, "Required jobs pending")
     return result(Outcome.RECONCILE, "Run and required job conclusions conflict")

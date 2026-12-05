@@ -96,7 +96,7 @@ class Events:
         self.proof = proof
         self.calls = []
 
-    def read(self, request, run_id, attempt, *, timeout):
+    def read(self, request, run_id, attempt, jobs, *, timeout):
         self.calls.append((run_id, attempt, timeout))
         return self.proof
 
@@ -205,6 +205,10 @@ def setup(tmp_path):
             },
         }
     )
+    for sha in (BASE, MERGE):
+        github.routes[f"{ROOT}/contents/{WORKFLOW}?ref={sha}"] = dict(
+            github.routes[f"{ROOT}/contents/{WORKFLOW}?ref={HEAD}"]
+        )
     for job in jobs:
         github.routes[f"{ROOT}/actions/jobs/{job['id']}/logs"] = LOG
     properties = {
@@ -530,8 +534,8 @@ def test_complete_multpage_run_inventory_retains_latest_pending_attempt(setup):
         f"{ROOT}/actions/runs/{RUN + 1}/attempts/2/jobs?per_page=100&page=1"
     ] = {"total_count": 0, "jobs": []}
     old = s.events.read
-    s.events.read = lambda request, run_id, attempt, **kw: replace(
-        old(request, run_id, attempt, **kw), run_id=run_id, attempt=attempt
+    s.events.read = lambda request, run_id, attempt, jobs, **kw: replace(
+        old(request, run_id, attempt, jobs, **kw), run_id=run_id, attempt=attempt
     )
     result = decide(s.request, read(s))
     assert (result.outcome, result.run_id, result.attempt) == (
@@ -1028,3 +1032,274 @@ def test_pins_are_validated_before_provider_reads(setup):
     with pytest.raises(EvidenceUnavailable):
         GitHubEvidenceReader(s.github, WorkflowTrust(WORKFLOW_ID, BLOB[:-1]), s.events)
     assert not s.github.calls and not s.notion.calls
+
+
+@pytest.fixture
+def marker_setup(setup):
+    """Synthetic observation using the actual F1 marker and step schema."""
+    from commander.infrastructure.ci_handoff.github import JobLogEventSource
+
+    s = setup
+    s.reader.github.events = JobLogEventSource()
+    for job in s.jobs:
+        job["steps"] = [
+            {"number": i, "name": name, "status": "completed", "conclusion": "success"}
+            for i, name in enumerate(
+                (
+                    "Set up job",
+                    "Run actions/checkout@v6",
+                    "Record CI provenance",
+                    "Verify Python offline",
+                ),
+                1,
+            )
+        ]
+    s.marker = f"CI_PROVENANCE_V1 {REPO} {RUN} 1 34 {HEAD} {BASE} pull_request opened"
+    s.marker_log = LOG.replace(b"Tested SHA:", s.marker.encode() + b"\nTested SHA:")
+    for job in s.jobs:
+        s.github.routes[f"{ROOT}/actions/jobs/{job['id']}/logs"] = s.marker_log
+    return s
+
+
+@pytest.mark.parametrize("action", ["opened", "reopened", "synchronize"])
+@pytest.mark.parametrize("failed", [False, True])
+def test_real_parser_schema_terminal_and_one_log_read(marker_setup, action, failed):
+    s = marker_setup
+    for job in s.jobs:
+        log = s.marker_log.replace(b" opened", b" " + action.encode())
+        # Actual logs echo ANSI shell source as well as timestamped output.
+        log = b"\x1b[36;1mprintf 'CI_PROVENANCE_V1 %s ...'\x1b[0m\n" + log
+        s.github.routes[f"{ROOT}/actions/jobs/{job['id']}/logs"] = b"".join(
+            b"2026-12-05T01:02:03.123Z " + line + b"\n" for line in log.splitlines()
+        )
+    if failed:
+        s.run["conclusion"] = s.jobs[0]["conclusion"] = "failure"
+    assert outcome(s) is (Outcome.FAIL if failed else Outcome.PASS)
+    paths = [call[0] for call in s.github.calls]
+    for job in s.jobs:
+        assert paths.count(f"{ROOT}/actions/jobs/{job['id']}/logs") == 1
+    for sha in (BASE, HEAD, MERGE):
+        assert paths.count(f"{ROOT}/contents/{WORKFLOW}?ref={sha}") == 1
+    assert len(paths) < 80
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "missing",
+        "duplicate",
+        "malformed",
+        "source-only",
+        "not-adjacent",
+        "before-checkout",
+        "truncated",
+        "wrong-run",
+        "wrong-attempt",
+        "wrong-pr",
+        "wrong-repo",
+        "wrong-head",
+        "wrong-base",
+        "wrong-event",
+        "wrong-action",
+        "disagree",
+        "wrong-checkout",
+        "wrong-tested",
+        "incomplete-response",
+        "unavailable",
+    ],
+)
+def test_real_parser_rejects_unproven_completed_job(marker_setup, mutation):
+    s = marker_setup
+    log = s.marker_log
+    changes = {
+        "wrong-run": (str(RUN), str(RUN + 1)),
+        "wrong-attempt": (f"{RUN} 1", f"{RUN} 2"),
+        "wrong-pr": (" 34 ", " 35 "),
+        "wrong-repo": (REPO, "other/repo"),
+        "wrong-head": (HEAD, OTHER),
+        "wrong-base": (BASE, OTHER),
+        "wrong-event": ("pull_request", "push"),
+        "wrong-action": ("opened", "ready_for_review"),
+        "disagree": ("opened", "synchronize"),
+        "wrong-checkout": ("pull/34/merge", "pull/35/merge"),
+        "wrong-tested": (f"Tested SHA: {MERGE}", f"Tested SHA: {OTHER}"),
+    }
+    if mutation in changes:
+        old, new = changes[mutation]
+        log = log.replace(old.encode(), new.encode())
+    elif mutation == "missing":
+        log = LOG
+    elif mutation == "duplicate":
+        log += s.marker.encode() + b"\n"
+    elif mutation == "malformed":
+        log = log.replace(b"CI_PROVENANCE_V1", b"CI_PROVENANCE_V2")
+    elif mutation == "source-only":
+        log = log.replace(
+            s.marker.encode(), b"\x1b[36;1m" + s.marker.encode() + b"\x1b[0m"
+        )
+    elif mutation == "not-adjacent":
+        log = log.replace(b"\nTested SHA:", b"\nother output\nTested SHA:")
+    elif mutation == "before-checkout":
+        log = s.marker.encode() + b"\n" + LOG
+    elif mutation == "truncated":
+        log = log.split(b"Tested SHA:")[0]
+    elif mutation == "incomplete-response":
+        log = ReadResponse(200, log, complete=False)
+    else:
+        log = ReadResponse(404, b"")
+    s.github.routes[f"{ROOT}/actions/jobs/{s.jobs[0]['id']}/logs"] = log
+    with pytest.raises(EvidenceUnavailable):
+        read(s)
+
+
+@pytest.mark.parametrize(
+    "mutation", ["missing", "failed", "checkout-failed", "order", "duplicate", "number"]
+)
+def test_real_parser_requires_successful_early_provenance_step(marker_setup, mutation):
+    s = marker_setup
+    steps = s.jobs[0]["steps"]
+    if mutation == "missing":
+        steps.pop(2)
+    elif mutation == "failed":
+        steps[2]["conclusion"] = "failure"
+    elif mutation == "checkout-failed":
+        steps[1]["conclusion"] = "failure"
+    elif mutation == "order":
+        steps[2], steps[3] = steps[3], steps[2]
+    elif mutation == "duplicate":
+        steps.append(dict(steps[2], number=5))
+    else:
+        steps[2]["number"] = True
+    with pytest.raises(EvidenceUnavailable):
+        read(s)
+
+
+@pytest.mark.parametrize("sha", [BASE, HEAD, MERGE])
+def test_exact_immutable_workflows_must_all_match_pin(marker_setup, sha):
+    s = marker_setup
+    s.github.routes[f"{ROOT}/contents/{WORKFLOW}?ref={sha}"]["sha"] = OTHER
+    assert outcome(s) is Outcome.RECONCILE
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_real_parser_pending_without_fabricated_proof_then_complete(
+    marker_setup, partial
+):
+    s = marker_setup
+    s.run.update(status="in_progress", conclusion=None)
+    pending = s.jobs[1:] if partial else s.jobs
+    for job in pending:
+        job.update(status="queued", conclusion=None)
+    first = read(s)
+    run = first.runs[0]
+    assert run.head == HEAD
+    assert (run.pr, run.base, run.action) == (
+        (34, BASE, "opened") if partial else (0, "", "")
+    )
+    assert decide(s.request, first).outcome is Outcome.PENDING
+    for job in pending:
+        assert not any(
+            call[0] == f"{ROOT}/actions/jobs/{job['id']}/logs"
+            for call in s.github.calls
+        )
+    sleeps = []
+
+    def complete(seconds):
+        sleeps.append(seconds)
+        s.run.update(status="completed", conclusion="success")
+        for job in pending:
+            job.update(status="completed", conclusion="success")
+        s.clock.sleep(seconds)
+
+    result = PollHandoff(s.reader, s.clock.now, complete).execute(s.request)
+    assert result.outcome is Outcome.PASS
+    assert sleeps == [30]
+
+
+@pytest.mark.parametrize(
+    "mutation", ["missing-job", "pending-job", "missing-marker", "checkout-failed"]
+)
+def test_terminal_failure_never_uses_incomplete_evidence(marker_setup, mutation):
+    s = marker_setup
+    s.run["conclusion"] = s.jobs[0]["conclusion"] = "failure"
+    if mutation == "missing-job":
+        s.jobs.pop()
+        s.github.routes[s.jobs_url]["total_count"] = 1
+    elif mutation == "pending-job":
+        s.jobs[1].update(status="queued", conclusion=None)
+    elif mutation == "missing-marker":
+        s.github.routes[f"{ROOT}/actions/jobs/{s.jobs[0]['id']}/logs"] = LOG
+    else:
+        s.jobs[0]["steps"][1]["conclusion"] = "failure"
+    try:
+        assert outcome(s) is Outcome.RECONCILE
+    except EvidenceUnavailable:
+        assert mutation in ("missing-marker", "checkout-failed")
+
+
+def test_tl_sanitized_actual_f1_marker_sequence(marker_setup):
+    from commander.infrastructure.ci_handoff.github import (
+        CompletedJobEvidence,
+        JobLogEventSource,
+        JobStep,
+    )
+
+    # Exact public F1 sequence supplied in r1; this is not a live observation.
+    request = replace(
+        marker_setup.request,
+        pr=39,
+        head="ea4d8c80d726091d1095f3310f73964550ed6c1b",
+        base="8d72bd79b3273d256e4a4af78dad36b29b57b34d",
+    )
+    merge = "c43ad5747b2407c1d41d61ac00444cc0ccb6c144"
+    log = (
+        "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/39/merge\n"
+        "[command]/usr/bin/git log -1 --format=%H\n"
+        f"{merge}\n"
+        f"CI_PROVENANCE_V1 {REPO} 47480925402 1 39 {request.head} {request.base} pull_request opened\n"
+        f"Tested SHA: {merge}\n"
+    ).encode()
+    steps = tuple(
+        JobStep(i, name, State.SUCCESS)
+        for i, name in enumerate(
+            ("Set up job", "Run actions/checkout@v6", "Record CI provenance"), 1
+        )
+    )
+    jobs = tuple(
+        CompletedJobEvidence(identity, 47480925402, 1, name, steps, log)
+        for identity, name in (
+            (145551404541, "Commander image smoke"),
+            (145551404899, "Commander checks"),
+        )
+    )
+    proof = JobLogEventSource().read(request, 47480925402, 1, jobs, timeout=15)
+    assert proof == RunEventProof(
+        47480925402, 1, REPO, 39, request.head, request.base, "pull_request", "opened"
+    )
+
+
+@pytest.mark.parametrize("change", ["base-blob", "head-blob", "inactive"])
+def test_empty_inventory_cannot_hide_known_untrusted_workflow(marker_setup, change):
+    s = marker_setup
+    s.github.routes[s.inventory_url] = {"total_count": 0, "workflow_runs": []}
+    if change == "inactive":
+        s.github.routes[f"{ROOT}/actions/workflows/{WORKFLOW_ID}"]["state"] = (
+            "disabled_manually"
+        )
+    else:
+        sha = BASE if change == "base-blob" else HEAD
+        s.github.routes[f"{ROOT}/contents/{WORKFLOW}?ref={sha}"]["sha"] = OTHER
+    with pytest.raises(EvidenceUnavailable, match="incomplete or inconsistent"):
+        read(s)
+    result = PollHandoff(s.reader, s.clock.now, s.clock.sleep).execute(s.request)
+    assert result.outcome is Outcome.UNAVAILABLE
+    assert not any("/actions/jobs/" in call[0] for call in s.github.calls)
+
+
+def test_verified_workflow_with_empty_inventory_remains_pending(marker_setup):
+    s = marker_setup
+    s.github.routes[s.inventory_url] = {"total_count": 0, "workflow_runs": []}
+    snapshot = read(s)
+    assert snapshot.runs == ()  # Never manufacture a Run to carry workflow trust.
+    assert snapshot.runs_complete
+    assert decide(s.request, snapshot).outcome is Outcome.PENDING
