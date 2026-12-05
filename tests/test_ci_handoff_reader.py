@@ -1238,8 +1238,11 @@ def test_terminal_failure_never_uses_incomplete_evidence(marker_setup, mutation)
 
 
 def test_tl_sanitized_actual_f1_marker_sequence(marker_setup):
-    from commander.application.ci_handoff.evidence import CompletedJobEvidence, JobStep
-    from commander.infrastructure.ci_handoff.github import JobLogEventSource
+    from commander.infrastructure.ci_handoff.github import (
+        CompletedJobEvidence,
+        JobLogEventSource,
+        JobStep,
+    )
 
     # Exact public F1 sequence supplied in r1; this is not a live observation.
     request = replace(
@@ -1273,3 +1276,30 @@ def test_tl_sanitized_actual_f1_marker_sequence(marker_setup):
     assert proof == RunEventProof(
         47480925402, 1, REPO, 39, request.head, request.base, "pull_request", "opened"
     )
+
+
+@pytest.mark.parametrize("change", ["base-blob", "head-blob", "inactive"])
+def test_empty_inventory_cannot_hide_known_untrusted_workflow(marker_setup, change):
+    s = marker_setup
+    s.github.routes[s.inventory_url] = {"total_count": 0, "workflow_runs": []}
+    if change == "inactive":
+        s.github.routes[f"{ROOT}/actions/workflows/{WORKFLOW_ID}"]["state"] = (
+            "disabled_manually"
+        )
+    else:
+        sha = BASE if change == "base-blob" else HEAD
+        s.github.routes[f"{ROOT}/contents/{WORKFLOW}?ref={sha}"]["sha"] = OTHER
+    with pytest.raises(EvidenceUnavailable, match="incomplete or inconsistent"):
+        read(s)
+    result = PollHandoff(s.reader, s.clock.now, s.clock.sleep).execute(s.request)
+    assert result.outcome is Outcome.UNAVAILABLE
+    assert not any("/actions/jobs/" in call[0] for call in s.github.calls)
+
+
+def test_verified_workflow_with_empty_inventory_remains_pending(marker_setup):
+    s = marker_setup
+    s.github.routes[s.inventory_url] = {"total_count": 0, "workflow_runs": []}
+    snapshot = read(s)
+    assert snapshot.runs == ()  # Never manufacture a Run to carry workflow trust.
+    assert snapshot.runs_complete
+    assert decide(s.request, snapshot).outcome is Outcome.PENDING

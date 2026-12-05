@@ -113,25 +113,6 @@ class Job:
 
 
 @dataclass(frozen=True)
-class JobStep:
-    number: int
-    name: str
-    state: State
-
-
-@dataclass(frozen=True)
-class CompletedJobEvidence:
-    """Already bounded, complete log and metadata from one required job read."""
-
-    id: int
-    run_id: int
-    attempt: int
-    name: str
-    steps: tuple[JobStep, ...]
-    log: bytes
-
-
-@dataclass(frozen=True)
 class Run:
     id: int
     number: int

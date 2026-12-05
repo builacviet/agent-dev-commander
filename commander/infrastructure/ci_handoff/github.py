@@ -9,11 +9,9 @@ from typing import Protocol
 from urllib.parse import urlencode
 
 from commander.application.ci_handoff.evidence import (
-    CompletedJobEvidence,
     EvidenceUnavailable,
     HandoffRequest,
     Job,
-    JobStep,
     PullRequest,
     Run,
     State,
@@ -29,6 +27,25 @@ from commander.infrastructure.ci_handoff import (
 
 WORKFLOW = ".github/workflows/ci.yml"
 JOBS = {"Commander checks": "checks", "Commander image smoke": "image-smoke"}
+
+
+@dataclass(frozen=True)
+class JobStep:
+    number: int
+    name: str
+    state: State
+
+
+@dataclass(frozen=True)
+class CompletedJobEvidence:
+    """Already bounded, complete log and metadata from one required job read."""
+
+    id: int
+    run_id: int
+    attempt: int
+    name: str
+    steps: tuple[JobStep, ...]
+    log: bytes
 
 
 @dataclass(frozen=True)
@@ -332,6 +349,9 @@ class GitHubEvidenceReader:
             and all(pins.values())
         )
         inventory = self._inventory(request, budget)
+        if not inventory and not trusted:
+            # No Run exists to carry this known conflict to application policy.
+            raise EvidenceUnavailable("Untrusted workflow with no run evidence")
         runs = []
         for raw in inventory:
             identity, number, attempt = (
