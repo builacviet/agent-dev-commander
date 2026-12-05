@@ -52,3 +52,9 @@ scripts/*
 !commander/application/ci_handoff/evidence.py
 !commander/application/ci_handoff/policy.py
 !commander/application/ci_handoff/polling.py
+!commander/infrastructure/ci_handoff/
+!commander/infrastructure/ci_handoff/__init__.py
+!commander/infrastructure/ci_handoff/github.py
+!commander/infrastructure/ci_handoff/notion.py
+!commander/infrastructure/ci_handoff/reader.py
+!commander/infrastructure/ci_handoff/registry.py
