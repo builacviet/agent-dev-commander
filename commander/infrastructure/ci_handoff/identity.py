@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
@@ -32,6 +33,14 @@ PERMISSIONS = {
     "pull_requests": "read",
     "metadata": "read",
 }
+EFFECT_PERMISSIONS = {**PERMISSIONS, "pull_requests": "write"}
+
+
+class PermissionProfile(StrEnum):
+    READ = "read"
+    EFFECT = "effect"
+
+
 _UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 
 
@@ -72,6 +81,7 @@ def _notion_headers(token):
         "User-Agent": "commander-ci-handoff",
         "Accept": "application/json",
         "Notion-Version": "2022-06-28",
+        "Content-Type": "application/json",
     }
 
 
@@ -151,6 +161,9 @@ class GitHubIdentity:
         default=time.time, repr=False, compare=False
     )
 
+    bot_id: int = 0
+    profile: PermissionProfile = PermissionProfile.READ
+
     def headers(self) -> dict[str, str]:
         if _wall(self._wall_clock) >= self.expires_at:
             raise EvidenceUnavailable("Automation token expired")
@@ -161,6 +174,7 @@ class GitHubIdentity:
 class NotionIdentity:
     bot_id: str
     _token: str = field(repr=False)
+    effect_page: str | None = None
 
     def headers(self) -> dict[str, str]:
         return _notion_headers(self._token)
@@ -184,6 +198,7 @@ def authenticate_github(
     config: AutomationGitHubConfig,
     *,
     timeout: float,
+    profile: PermissionProfile = PermissionProfile.READ,
     exchange: IHttpExchange | None = None,
     signer: IJwtSigner | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -196,6 +211,11 @@ def authenticate_github(
     """
     if type(config) is not AutomationGitHubConfig:
         raise EvidenceUnavailable("Invalid dedicated Automation configuration")
+    if type(profile) is not PermissionProfile:
+        raise EvidenceUnavailable("Invalid Automation permission profile")
+    permissions = (
+        PERMISSIONS if profile is PermissionProfile.READ else EFFECT_PERMISSIONS
+    )
     deadline = Deadline(timeout, clock)
     exchange = exchange or HttpsExchange()
     signer = signer or OpenSSLSigner(config.pem_path)
@@ -242,7 +262,7 @@ def authenticate_github(
         or installation.get("repository_selection") != "selected"
         or "suspended_at" not in installation
         or installation["suspended_at"] is not None
-        or installation.get("permissions") != PERMISSIONS
+        or installation.get("permissions") != permissions
         or type(account.get("id")) is not int
         or account["id"] != config.account_id
         or account.get("login") != config.account
@@ -255,13 +275,13 @@ def authenticate_github(
         headers,
         deadline,
         data=json.dumps(
-            {"repository_ids": [config.repository_id], "permissions": PERMISSIONS}
+            {"repository_ids": [config.repository_id], "permissions": permissions}
         ).encode(),
         status=201,
     )
     repositories = issued.get("repositories")
     if (
-        issued.get("permissions") != PERMISSIONS
+        issued.get("permissions") != permissions
         or issued.get("repository_selection") != "selected"
         or type(repositories) is not list
         or len(repositories) != 1
@@ -290,7 +310,9 @@ def authenticate_github(
             raise ValueError
     except (KeyError, ValueError, OverflowError):
         raise EvidenceUnavailable("Invalid Automation token expiry") from None
-    identity = GitHubIdentity(config.repository, token, expiry, wall_clock)
+    identity = GitHubIdentity(
+        config.repository, token, expiry, wall_clock, config.bot_id, profile
+    )
     # Installation tokens do not support /user. Bind the public bot lookup to
     # the already authenticated App slug, then verify its independently pinned ID.
     bot = _json(
@@ -320,11 +342,21 @@ def authenticate_github(
 
 
 def authenticate_notion(
-    token: str, *, expected_bot_id: str, timeout, exchange=None, clock=time.monotonic
+    token: str,
+    *,
+    expected_bot_id: str,
+    timeout,
+    exchange=None,
+    clock=time.monotonic,
+    effect_page: str | None = None,
 ):
     token = _credential(token)
     if type(expected_bot_id) is not str or not re.fullmatch(_UUID, expected_bot_id):
         raise EvidenceUnavailable("Pinned Automation Notion identity required")
+    if effect_page is not None and (
+        type(effect_page) is not str or not re.fullmatch(_UUID, effect_page)
+    ):
+        raise EvidenceUnavailable("Invalid Automation effect page")
     deadline = Deadline(timeout, clock)
     bot = _json(
         exchange or HttpsExchange(),
@@ -338,4 +370,4 @@ def authenticate_notion(
         or bot.get("name") != "AW Automation"
     ):
         raise EvidenceUnavailable("Automation Notion identity mismatch")
-    return NotionIdentity(expected_bot_id, token)
+    return NotionIdentity(expected_bot_id, token, effect_page)

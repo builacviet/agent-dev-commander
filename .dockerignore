@@ -60,3 +60,7 @@ scripts/*
 !commander/infrastructure/ci_handoff/registry.py
 !commander/infrastructure/ci_handoff/transport.py
 !commander/infrastructure/ci_handoff/identity.py
+!commander/application/ci_handoff/effects.py
+!commander/infrastructure/ci_handoff/github_effects.py
+!commander/infrastructure/ci_handoff/notion_effects.py
+!commander/infrastructure/ci_handoff/journal.py
