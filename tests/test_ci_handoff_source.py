@@ -43,7 +43,16 @@ def configure(r):
     s.pr["user"] = r.actor.copy()
     s.pr["id"] = 34
     r.discovery = f"/repos/{s.binding.repository}/pulls?state=open&head=builacviet:{s.binding.branch}&base=main&per_page=100&page=1"
-    s.github.routes[r.discovery] = [s.pr]
+    # GitHub list and detail responses are distinct shapes, never shared dicts.
+    r.list_pr = copy.deepcopy(s.pr)
+    r.list_pr.pop("merged")
+    r.list_pr["head"]["repo"]["description"] = "List-only repository metadata"
+    r.list_pr["user"]["avatar_url"] = "https://example.invalid/list-avatar"
+    r.list_pr["body"] = "List snapshot description"
+    s.pr["body"] = "Detail description"
+    s.pr["head"]["repo"]["description"] = "Detail repository metadata"
+    s.pr["user"]["avatar_url"] = "https://example.invalid/detail-avatar"
+    s.github.routes[r.discovery] = [r.list_pr]
     r.receipt = {
         **asdict(s.binding),
         "approved_base": s.request.base,
@@ -239,6 +248,44 @@ def test_exact_publication(concrete, damage):
             ]["sha"] = "f" * 40
     else:
         r.s.pr["user"]["id"] = 1
+    assert observe(r).observation is None
+    assert not r.writes
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("number",),
+        ("state",),
+        ("user", "id"),
+        ("user", "login"),
+        ("user", "type"),
+        ("head", "ref"),
+        ("head", "sha"),
+        ("head", "repo", "full_name"),
+        ("base", "ref"),
+        ("base", "sha"),
+        ("base", "repo", "full_name"),
+    ],
+)
+def test_discovery_semantic_conflicts_refuse_effects(concrete, path):
+    r = concrete
+    value = r.list_pr
+    for key in path[:-1]:
+        value = value[key]
+    value[path[-1]] = 99 if path[-1] in ("number", "id") else "wrong"
+    with pytest.raises(EvidenceUnavailable):
+        r.operation.candidates.read(r.s.request, budget=ReadBudget(15, r.s.clock.now))
+    assert not r.writes
+
+
+@pytest.mark.parametrize("merged", [None, True, 0])
+def test_exact_detail_requires_unmerged_boolean(concrete, merged):
+    r = concrete
+    if merged is None:
+        r.s.pr.pop("merged")
+    else:
+        r.s.pr["merged"] = merged
     assert observe(r).observation is None
     assert not r.writes
 

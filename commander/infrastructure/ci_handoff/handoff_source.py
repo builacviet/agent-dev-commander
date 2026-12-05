@@ -42,6 +42,7 @@ from commander.infrastructure.ci_handoff import (
     integer,
     object_value,
     sequence,
+    text,
 )
 from commander.infrastructure.ci_handoff.github import GitHubEvidenceReader
 from commander.infrastructure.ci_handoff.journal import FileObservationStore
@@ -74,6 +75,27 @@ class InvocationOptIn:
     head: str
     coder_actor: int
     coder_login: str
+
+
+def _publication_identity(raw: dict) -> tuple:
+    """Compare semantic identity shared by list/detail, excluding provider metadata."""
+    actor = object_value(raw.get("user"))
+
+    def branch(key: str) -> tuple[str, str, str]:
+        value = object_value(raw.get(key))
+        return (
+            text(object_value(value.get("repo")).get("full_name")),
+            text(value.get("ref")),
+            text(value.get("sha")),
+        )
+
+    return (
+        integer(raw.get("number")),
+        text(raw.get("state")),
+        (integer(actor.get("id")), text(actor.get("login")), text(actor.get("type"))),
+        branch("head"),
+        branch("base"),
+    )
 
 
 class AuthorizedHandoffSource:
@@ -191,10 +213,11 @@ class AuthorizedHandoffSource:
         if raw.get("number") != request.pr:
             raise EvidenceUnavailable("Discovered PR changed")
         exact = budget.json(self.github.client, root + f"/pulls/{request.pr}")
-        if any(
-            raw.get(key) != exact.get(key)
-            for key in ("number", "head", "base", "user", "state", "merged")
-        ):
+        # List responses omit detail-only fields such as merged; nested repo/user
+        # objects can also carry different non-authority metadata.
+        if exact.get("merged") is not False:
+            raise EvidenceUnavailable("Exact PR detail does not prove unmerged state")
+        if _publication_identity(raw) != _publication_identity(exact):
             raise EvidenceUnavailable("Discovery disagrees with exact PR")
         actor = object_value(exact.get("user"))
         if (
