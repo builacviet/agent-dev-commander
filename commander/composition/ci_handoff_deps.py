@@ -1,0 +1,145 @@
+"""Layer: Composition.
+Responsibility: Construct offline-injected post-exit dependencies; default disabled.
+Dependencies: CI application contracts and existing CI infrastructure adapters.
+"""
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from commander.application.ci_handoff.effects import CompleteHandoff
+from commander.application.ci_handoff.evidence import EvidenceUnavailable
+from commander.application.ci_handoff.polling import PollHandoff
+from commander.application.ci_handoff.post_exit import (
+    HandoffPins,
+    ICandidateSource,
+    PostExitHandoff,
+    validate_pins,
+)
+from commander.infrastructure.ci_handoff.github import (
+    GitHubEvidenceReader,
+    IRunEventSource,
+    WorkflowTrust,
+)
+from commander.infrastructure.ci_handoff.github_effects import GitHubEffects
+from commander.infrastructure.ci_handoff.identity import (
+    GitHubIdentity,
+    NotionIdentity,
+    PermissionProfile,
+)
+from commander.infrastructure.ci_handoff.journal import (
+    FileEffectScope,
+    FileObservationStore,
+)
+from commander.infrastructure.ci_handoff.notion import NotionTaskReader
+from commander.infrastructure.ci_handoff.notion_effects import NotionEffects
+from commander.infrastructure.ci_handoff.reader import (
+    EvidenceReader,
+    IVerifiedHandoffSource,
+)
+from commander.infrastructure.ci_handoff.registry import RegistryReader
+from commander.infrastructure.ci_handoff.transport import (
+    GitHubEffectClient,
+    GitHubReadClient,
+    IHttpExchange,
+    NotionEffectClient,
+    NotionReadClient,
+)
+
+
+@dataclass(frozen=True)
+class OfflineHandoffInputs:
+    """Explicit injected dependencies, not an environment/live activation switch.
+
+    Production evidence sources and credential isolation remain unimplemented.
+    Caller supplies independently verified pins, sources and authenticated
+    dedicated identities; this factory never authenticates or reads secrets.
+    """
+
+    root: Path
+    pins: HandoffPins
+    github: GitHubIdentity
+    notion: NotionIdentity
+    exchange: IHttpExchange
+    candidates: ICandidateSource | None
+    verified: IVerifiedHandoffSource | None
+    events: IRunEventSource | None
+    approved_blocks: frozenset[str] = frozenset()
+    trusted_log_hosts: frozenset[str] = frozenset()
+
+
+def post_exit_dependencies(
+    inputs: OfflineHandoffInputs | None = None,
+    *,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> PostExitHandoff | None:
+    if inputs is None:
+        return None
+    if type(inputs) is not OfflineHandoffInputs:
+        raise EvidenceUnavailable("Explicit trusted handoff inputs required")
+    if any(
+        source is None for source in (inputs.candidates, inputs.verified, inputs.events)
+    ):
+        return None
+    pins = inputs.pins
+    validate_pins(pins)
+    if (
+        type(inputs.github) is not GitHubIdentity
+        or type(inputs.notion) is not NotionIdentity
+        or inputs.github.bot_id != pins.github_actor
+        or inputs.github.profile is not PermissionProfile.EFFECT
+        or inputs.notion.bot_id != pins.notion_actor
+        or inputs.notion.effect_page != pins.page
+        or inputs.exchange is None
+    ):
+        raise EvidenceUnavailable("Pinned dedicated Automation identities required")
+    github_client = GitHubReadClient(
+        inputs.github,
+        exchange=inputs.exchange,
+        trusted_log_hosts=inputs.trusted_log_hosts,
+        clock=monotonic,
+    )
+    notion_client = NotionReadClient(
+        inputs.notion,
+        page=pins.page,
+        approved_blocks=inputs.approved_blocks,
+        exchange=inputs.exchange,
+        clock=monotonic,
+    )
+    reader = EvidenceReader(
+        GitHubEvidenceReader(
+            github_client,
+            WorkflowTrust(pins.workflow_id, pins.workflow_blob),
+            inputs.events,
+        ),
+        NotionTaskReader(
+            notion_client,
+            pins.page,
+            revision_heading=pins.revision_heading,
+            approved_digest=pins.revision,
+            eligible_statuses=frozenset({"In Progress", "Review", "Blocked"}),
+        ),
+        RegistryReader(inputs.root),
+        inputs.verified,
+        monotonic,
+    )
+    github = GitHubEffects(
+        GitHubEffectClient(inputs.github, exchange=inputs.exchange), clock=monotonic
+    )
+    notion = NotionEffects(
+        NotionEffectClient(inputs.notion, page=pins.page, exchange=inputs.exchange),
+        notion_client,
+        revision_heading=pins.revision_heading,
+        approved_digest=pins.revision,
+        status_property=pins.status_property,
+        clock=monotonic,
+    )
+    return PostExitHandoff(
+        inputs.candidates,
+        pins,
+        PollHandoff(reader, monotonic, sleep),
+        CompleteHandoff(reader, github, notion, FileEffectScope(inputs.root)),
+        FileObservationStore(inputs.root),
+    )

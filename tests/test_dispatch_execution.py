@@ -326,3 +326,93 @@ def test_failed_launch_keeps_logs_without_process_or_outcome(tmp_path, monkeypat
         "events.jsonl",
         "stderr.log",
     ]
+
+
+@pytest.mark.parametrize(
+    "failure", [None, OSError, RuntimeError, ReadRefusal, KeyboardInterrupt]
+)
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_optional_handoff_after_release_preserves_execution(
+    lifecycle, failure, exit_code
+):
+    trace, preflight, scope, store, runner, request, verified = lifecycle
+    result = ExecutionResult(
+        "TASK", "STOPPED_RECONCILE", "unchanged", "/logs", exit_code
+    )
+    runner.run.side_effect = lambda *_: trace.append("run") or exit_code
+    store.result.side_effect = lambda *_: trace.append("result") or result
+
+    def observe(assignment, actual):
+        assert trace[-2:] == ["release", "result"]
+        assert ("finish", exit_code) in trace
+        assert assignment == verified and actual is result
+        trace.append("handoff")
+        if failure:
+            raise failure("synthetic private failure")
+
+    handoff = Mock()
+    handoff.execute.side_effect = observe
+    assert StartUseCase(preflight, scope, handoff).execute(request) is result
+    assert trace[-1] == "handoff"
+
+
+def test_automation_environment_removed_from_child_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_AUTOMATION_APP_ID", "synthetic")
+    monkeypatch.setenv("GITHUB_AUTOMATION_OTHER", "synthetic")
+    monkeypatch.setenv("NOTION_AUTOMATION_TOKEN", "synthetic")
+    monkeypatch.setenv("NOTION_CODER_TOKEN", "synthetic-coder")
+    monkeypatch.setenv("UNRELATED_ENV", "retained")
+    store = adapter.FileInvocationStore(tmp_path, tmp_path)
+    store.run = tmp_path
+    binding = AssignmentBinding(
+        "TASK",
+        "test/repo",
+        "a" * 40,
+        "codex/task",
+        str(tmp_path),
+        "model",
+        "medium",
+        "false",
+        "auto_review",
+        "start",
+        "digest",
+    )
+
+    def launch(argv, **kwargs):
+        env = kwargs["env"]
+        assert not any(
+            key.startswith(("GITHUB_AUTOMATION_", "NOTION_AUTOMATION_")) for key in env
+        )
+        assert env["NOTION_CODER_TOKEN"] == "synthetic-coder"
+        assert env["UNRELATED_ENV"] == "retained"
+        assert 'approvals_reviewer="auto_review"' in argv
+        return Mock(pid=123, wait=lambda: 0)
+
+    monkeypatch.setattr(adapter.subprocess, "Popen", launch)
+    monkeypatch.setattr(adapter, "process_identity", lambda _: "synthetic")
+    assert (
+        adapter.CodexProcessRunner(store, Mock(), Mock()).run(
+            VerifiedAssignment(binding), "prompt"
+        )
+        == 0
+    )
+    assert adapter.os.environ["GITHUB_AUTOMATION_APP_ID"] == "synthetic"
+
+
+def test_version_probe_also_strips_automation_environment(monkeypatch):
+    monkeypatch.setenv("GITHUB_AUTOMATION_APP_ID", "synthetic")
+    monkeypatch.setenv("NOTION_AUTOMATION_TOKEN", "synthetic")
+
+    def probe(argv, **kwargs):
+        assert argv == ["codex", "--version"]
+        assert not any(
+            key.startswith(("GITHUB_AUTOMATION_", "NOTION_AUTOMATION_"))
+            for key in kwargs["env"]
+        )
+        return Mock(returncode=0, stdout="codex-cli 0.174.0\n")
+
+    monkeypatch.setattr(adapter.subprocess, "run", probe)
+    assert adapter.CodexProcessRunner(Mock(), Mock(), Mock()).version() == (
+        0,
+        "codex-cli 0.174.0",
+    )

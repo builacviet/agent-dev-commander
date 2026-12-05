@@ -5,7 +5,11 @@ Dependencies: application dispatch contracts and infrastructure reader.
 
 from pathlib import Path
 
-from commander.application.dispatch.execution import ResumeUseCase, StartUseCase
+from commander.application.dispatch.execution import (
+    IPostExitHandoff,
+    ResumeUseCase,
+    StartUseCase,
+)
 from commander.application.dispatch.preflight import AssignmentPreflight
 from commander.application.dispatch.status import StatusUseCase
 from commander.infrastructure.dispatch.assignment_reader import (
@@ -27,7 +31,11 @@ def preflight_dependencies() -> AssignmentPreflight:
     return AssignmentPreflight(GitWorktreeReader(), FileAuthorizationReader())
 
 
-def execution_dependencies() -> tuple[StartUseCase, ResumeUseCase]:
+def execution_dependencies(
+    post_exit: IPostExitHandoff | None = None,
+) -> tuple[StartUseCase, ResumeUseCase]:
     preflight = preflight_dependencies()
     scope = FileExecutionScope()
-    return StartUseCase(preflight, scope), ResumeUseCase(preflight, scope)
+    return StartUseCase(preflight, scope, post_exit), ResumeUseCase(
+        preflight, scope, post_exit
+    )

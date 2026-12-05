@@ -1,29 +1,45 @@
 """Layer: Infrastructure.
-Responsibility: Private per-invocation effect journal and ordered nonblocking locks.
+Responsibility: Private effect journal, separate observation and short ordered locks.
 Dependencies: CI effect contracts, existing dispatch atomic persistence, stdlib.
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import re
 import stat
+import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 
 from commander.application.ci_handoff.effects import (
     EffectPlan,
+    HandoffEvent,
+    HandoffResult,
     Phase,
     Progress,
     ReconciliationRequired,
     Step,
     validate_progress,
 )
-from commander.application.ci_handoff.evidence import EvidenceUnavailable
+from commander.application.ci_handoff.evidence import (
+    Decision,
+    EvidenceUnavailable,
+    Outcome,
+    State,
+)
 from commander.application.ci_handoff.policy import validate_request
-from commander.infrastructure.ci_handoff import decode_json
-from commander.infrastructure.dispatch.execution import atomic
+from commander.application.ci_handoff.post_exit import (
+    Observation,
+    ObservationPhase,
+    PostExitCandidate,
+)
+from commander.infrastructure.ci_handoff import ReadBudget, decode_json
+from commander.infrastructure.ci_handoff.registry import RegistryReader
+from commander.infrastructure.dispatch.execution import atomic, authority_record, now
 
 
 def _canonical(value):
@@ -197,3 +213,214 @@ class FileEffectScope:
                 yield FileEffectJournal(run)
         except OSError:
             raise ReconciliationRequired("Effect scope unavailable or busy") from None
+
+
+class FileObservationStore:
+    """Bounded sibling observation, separate from the authoritative effect journal.
+
+    Reuse the short registry/task scope for each read/write, never for polling.
+    The optimistic comparison rejects another observer's intervening update.
+    """
+
+    LIMIT = 16 * 1024
+
+    def __init__(self, root: Path):
+        self.root = root.absolute()
+        self.scope = FileEffectScope(root)
+        self.previous = None
+        self.binding = None
+
+    def _binding(self, candidate: PostExitCandidate) -> dict:
+        return {
+            "request": asdict(candidate.request),
+            "assignment_digest": hashlib.sha256(
+                _canonical(asdict(candidate.assignment))
+            ).hexdigest(),
+            "pins": asdict(candidate.pins),
+        }
+
+    def _path(self, candidate: PostExitCandidate) -> Path:
+        return (
+            self.root
+            / candidate.request.binding.task
+            / candidate.request.binding.invocation
+            / "ci-handoff-observation.json"
+        )
+
+    def _verify_invocation(self, candidate: PostExitCandidate) -> None:
+        request = candidate.request
+        observed = RegistryReader(self.root).read(
+            request, ReadBudget(15, time.monotonic)
+        )
+        if (
+            observed.binding != request.binding
+            or not observed.latest
+            or observed.terminal is not State.SUCCESS
+            or observed.exit_code != 0
+            or not observed.clean
+            or observed.head != request.head
+        ):
+            raise ReconciliationRequired("Observation invocation is ineligible")
+        path = self._path(candidate).parent / "invocation.json"
+        with _open(path) as stream:
+            raw = stream.read(self.LIMIT + 1)
+        if len(raw) > self.LIMIT:
+            raise ReconciliationRequired("Oversized invocation binding")
+        meta = decode_json(raw)
+        if type(meta) is not dict or any(
+            meta.get(key) != value
+            for key, value in authority_record(candidate.assignment).items()
+        ):
+            raise ReconciliationRequired("Observation assignment changed")
+
+    def _read(
+        self, candidate: PostExitCandidate
+    ) -> tuple[bytes | None, Observation | None]:
+        path = self._path(candidate)
+        try:
+            with _open(path) as stream:
+                raw = stream.read(self.LIMIT + 1)
+        except FileNotFoundError:
+            if path.is_symlink():
+                raise ReconciliationRequired("Unsafe observation") from None
+            return None, None
+        if len(raw) > self.LIMIT:
+            raise ReconciliationRequired("Oversized observation")
+        record = decode_json(raw)
+        if (
+            type(record) is not dict
+            or set(record) != {"version", "binding", "observation", "timestamp"}
+            or type(record["version"]) is not int
+            or record["version"] != 1
+            or _canonical(record["binding"]) != _canonical(self._binding(candidate))
+            or type(record["timestamp"]) is not str
+        ):
+            raise ReconciliationRequired("Malformed or conflicting observation")
+        timestamp = datetime.fromisoformat(record["timestamp"])
+        if timestamp.utcoffset() is None:
+            raise ReconciliationRequired("Invalid observation timestamp")
+        return raw, self._decode(record["observation"])
+
+    @staticmethod
+    def _decode(record: object) -> Observation:
+        def decision(value: object) -> Decision:
+            if type(value) is not dict or set(value) != {
+                "outcome",
+                "reason",
+                "run_id",
+                "attempt",
+                "tested_merge",
+            }:
+                raise ValueError
+            value = Decision(**{**value, "outcome": Outcome(value["outcome"])})
+            if (
+                type(value.reason) is not str
+                or not 1 <= len(value.reason) <= 256
+                or any(ord(char) < 32 or ord(char) > 126 for char in value.reason)
+                or any(
+                    item is not None and (type(item) is not int or item <= 0)
+                    for item in (value.run_id, value.attempt)
+                )
+                or ((value.run_id is None) != (value.attempt is None))
+                or (
+                    value.tested_merge is not None
+                    and (
+                        type(value.tested_merge) is not str
+                        or not re.fullmatch(r"[0-9a-f]{40}", value.tested_merge)
+                    )
+                )
+            ):
+                raise ValueError
+            return value
+
+        if type(record) is not dict or set(record) != {"phase", "decision", "handoff"}:
+            raise ValueError
+        verdict = decision(record["decision"])
+        handoff = record["handoff"]
+        if handoff is not None:
+            if type(handoff) is not dict or set(handoff) != {
+                "decision",
+                "event",
+                "reason",
+            }:
+                raise ValueError
+            handoff = HandoffResult(
+                decision(handoff["decision"]),
+                HandoffEvent(handoff["event"])
+                if handoff["event"] is not None
+                else None,
+                handoff["reason"],
+            )
+            if (
+                handoff.decision != verdict
+                or type(handoff.reason) is not str
+                or not 1 <= len(handoff.reason) <= 256
+                or any(ord(c) < 32 or ord(c) > 126 for c in handoff.reason)
+                or (
+                    handoff.event is HandoffEvent.READY_FOR_TL_REVIEW
+                    and verdict.outcome is not Outcome.PASS
+                )
+                or (
+                    handoff.event is HandoffEvent.CI_FAILED
+                    and verdict.outcome is not Outcome.FAIL
+                )
+            ):
+                raise ValueError
+        phase = ObservationPhase(record["phase"])
+        if (
+            (phase is ObservationPhase.COMPLETE)
+            != (handoff is not None and handoff.event is not None)
+            or (
+                phase is ObservationPhase.EFFECTS
+                and (
+                    handoff is not None
+                    or verdict.outcome not in (Outcome.PASS, Outcome.FAIL)
+                )
+            )
+            or (
+                phase is ObservationPhase.POLLING
+                and (handoff is not None or verdict.outcome is not Outcome.PENDING)
+            )
+        ):
+            raise ValueError
+        return Observation(phase, verdict, handoff)
+
+    def load(self, candidate: PostExitCandidate) -> Observation | None:
+        try:
+            with self.scope.acquire(candidate.request):
+                self._verify_invocation(candidate)
+                self.previous, observation = self._read(candidate)
+                self.binding = self._binding(candidate)
+                return observation
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            raise ReconciliationRequired(
+                "Observation unavailable or malformed"
+            ) from None
+
+    def save(self, candidate: PostExitCandidate, observation: Observation) -> None:
+        try:
+            record = {
+                "version": 1,
+                "binding": self._binding(candidate),
+                "observation": asdict(observation),
+                "timestamp": now(),
+            }
+            self._decode(record["observation"])
+            if (
+                self.binding != record["binding"]
+                or len(_canonical(record)) > self.LIMIT
+            ):
+                raise ReconciliationRequired("Unbound or oversized observation")
+            with self.scope.acquire(candidate.request):
+                self._verify_invocation(candidate)
+                current, _ = self._read(candidate)
+                if current != self.previous:
+                    raise ReconciliationRequired("Observation changed concurrently")
+                path = self._path(candidate)
+                atomic(path, record)
+                _safe(path)
+                self.previous, _ = self._read(candidate)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            raise ReconciliationRequired(
+                "Observation persistence unavailable"
+            ) from None
