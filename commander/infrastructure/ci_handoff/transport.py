@@ -1,5 +1,5 @@
 """Layer: Infrastructure.
-Responsibility: Bounded read-only provider routing and deadline-limited HTTPS exchanges.
+Responsibility: Bounded provider reads and fixed, explicitly profiled handoff effects.
 Dependencies: CI read contracts and Python standard library; no runtime wiring.
 """
 
@@ -47,6 +47,7 @@ class IHttpExchange(Protocol):
         data: bytes | None,
         timeout: float,
         max_bytes: int,
+        method: str | None = None,
     ) -> HttpReply: ...
 
 
@@ -94,7 +95,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _https_worker(channel, url, headers, data, timeout, max_bytes):
+def _https_worker(channel, url, headers, data, timeout, max_bytes, method=None):
     """One disposable worker bounds DNS/TLS as well as slow response bodies.
 
     No proxy environment, retries, stderr diagnostics or redirect following.
@@ -105,7 +106,10 @@ def _https_worker(channel, url, headers, data, timeout, max_bytes):
             urllib.request.ProxyHandler({}), _NoRedirect()
         )
         request = urllib.request.Request(
-            url, headers=headers, data=data, method="GET" if data is None else "POST"
+            url,
+            headers=headers,
+            data=data,
+            method=method or ("GET" if data is None else "POST"),
         )
         try:
             response = opener.open(request, timeout=timeout)
@@ -147,14 +151,14 @@ class HttpsExchange:
     This is deadline containment, not a credential isolation boundary.
     """
 
-    def __call__(self, url, *, headers, data, timeout, max_bytes):
+    def __call__(self, url, *, headers, data, timeout, max_bytes, method=None):
         deadline = Deadline(timeout)
         if type(max_bytes) is not int or not 0 < max_bytes <= MAX_BODY:
             raise EvidenceUnavailable("Invalid transport body bound")
         parent, child = socket.socketpair()
         process = multiprocessing.get_context("spawn").Process(
             target=_https_worker,
-            args=(child, url, headers, data, deadline.remaining(), max_bytes),
+            args=(child, url, headers, data, deadline.remaining(), max_bytes, method),
             daemon=True,
         )
         started = False
@@ -190,7 +194,10 @@ class HttpsExchange:
                 process.close()
 
 
-def checked_exchange(exchange, url, *, headers, deadline, max_bytes, data=None):
+def checked_exchange(
+    exchange, url, *, headers, deadline, max_bytes, data=None, method=None
+):
+    options = {} if method is None else {"method": method}
     try:
         reply = exchange(
             url,
@@ -198,6 +205,7 @@ def checked_exchange(exchange, url, *, headers, deadline, max_bytes, data=None):
             data=data,
             timeout=deadline.remaining(),
             max_bytes=max_bytes,
+            **options,
         )
     except (TimeoutError, ConnectionError, OSError):
         raise TransientReadError("Provider transport unavailable") from None
@@ -403,3 +411,170 @@ class NotionReadClient:
         if 300 <= reply.status <= 399:
             raise EvidenceUnavailable("Provider redirect rejected")
         return ReadResponse(reply.status, reply.body, reply.complete)
+
+
+def _effect_json(
+    exchange, identity, url, deadline, *, data=None, method=None, status=200
+):
+    """One bounded call, with no mutation retry or redirect handling."""
+    from commander.infrastructure.ci_handoff import decode_json
+
+    reply = checked_exchange(
+        exchange,
+        url,
+        headers=identity.headers(),
+        deadline=deadline,
+        max_bytes=1024 * 1024,
+        data=None if data is None else json.dumps(data).encode(),
+        method=method,
+    )
+    if reply.status != status:
+        raise EvidenceUnavailable("Automation effect response unavailable; reconcile")
+    return decode_json(reply.body)
+
+
+def _effect_number(value):
+    if type(value) is not int or value <= 0:
+        raise EvidenceUnavailable("Invalid effect target")
+    return value
+
+
+def _effect_text(value, limit):
+    if type(value) is not str or not value or len(value) > limit:
+        raise EvidenceUnavailable("Invalid effect content")
+    return value
+
+
+class GitHubEffectClient:
+    """Fixed PR Ready/comment operations using an explicit Automation profile."""
+
+    def __init__(self, identity, *, exchange=None):
+        from commander.infrastructure.ci_handoff.identity import (
+            GitHubIdentity,
+            PermissionProfile,
+        )
+
+        if (
+            type(identity) is not GitHubIdentity
+            or identity.repository != "builacviet/agent-dev-commander"
+            or identity.profile is not PermissionProfile.EFFECT
+            or type(identity.bot_id) is not int
+            or identity.bot_id <= 0
+        ):
+            raise EvidenceUnavailable("Verified Automation effect profile required")
+        self.identity, self.exchange = identity, exchange or HttpsExchange()
+        self.root = GITHUB + "/repos/" + identity.repository
+
+    def pull_request(self, number, deadline):
+        return _effect_json(
+            self.exchange,
+            self.identity,
+            self.root + f"/pulls/{_effect_number(number)}",
+            deadline,
+        )
+
+    def comments(self, number, page, deadline):
+        _effect_number(page)
+        if page > 10:
+            raise EvidenceUnavailable("Comment pagination limit exceeded")
+        return _effect_json(
+            self.exchange,
+            self.identity,
+            self.root
+            + f"/issues/{_effect_number(number)}/comments?per_page=100&page={page}",
+            deadline,
+        )
+
+    def ready(self, node_id, deadline):
+        if type(node_id) is not str or not re.fullmatch(
+            r"[A-Za-z0-9_+=/-]{1,200}", node_id
+        ):
+            raise EvidenceUnavailable("Invalid PR node ID")
+        return _effect_json(
+            self.exchange,
+            self.identity,
+            GITHUB + "/graphql",
+            deadline,
+            data={
+                "query": "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id isDraft}}}",
+                "variables": {"id": node_id},
+            },
+        )
+
+    def comment(self, number, body, deadline):
+        return _effect_json(
+            self.exchange,
+            self.identity,
+            self.root + f"/issues/{_effect_number(number)}/comments",
+            deadline,
+            data={"body": _effect_text(body, 65536)},
+            status=201,
+        )
+
+
+class NotionEffectClient:
+    """Pinned page reads/comments and Status-only PATCH; no arbitrary writes."""
+
+    def __init__(self, identity, *, page, exchange=None):
+        from commander.infrastructure.ci_handoff.identity import NotionIdentity
+
+        if (
+            type(identity) is not NotionIdentity
+            or type(page) is not str
+            or not re.fullmatch(_ID, page)
+            or identity.effect_page != page
+            or type(identity.bot_id) is not str
+            or not re.fullmatch(_ID, identity.bot_id)
+        ):
+            raise EvidenceUnavailable(
+                "Verified Automation page effect profile required"
+            )
+        self.identity, self.page = identity, page
+        self.exchange = exchange or HttpsExchange()
+
+    def page_state(self, deadline):
+        return _effect_json(
+            self.exchange, self.identity, NOTION + f"/v1/pages/{self.page}", deadline
+        )
+
+    def comments(self, cursor, deadline):
+        if cursor is not None and (
+            type(cursor) is not str or not re.fullmatch(_ID, cursor)
+        ):
+            raise EvidenceUnavailable("Invalid comment cursor")
+        query = f"block_id={self.page}&page_size=100"
+        if cursor is not None:
+            query += "&start_cursor=" + cursor
+        return _effect_json(
+            self.exchange, self.identity, NOTION + "/v1/comments?" + query, deadline
+        )
+
+    def status(self, property_id, status, deadline):
+        _effect_text(property_id, 128)
+        if re.search(r"[\x00-\x20\x7f]", property_id) or status not in (
+            "Review",
+            "Blocked",
+        ):
+            raise EvidenceUnavailable("Invalid Status-only effect")
+        return _effect_json(
+            self.exchange,
+            self.identity,
+            NOTION + f"/v1/pages/{self.page}",
+            deadline,
+            data={"properties": {property_id: {"status": {"name": status}}}},
+            method="PATCH",
+        )
+
+    def comment(self, body, deadline):
+        return _effect_json(
+            self.exchange,
+            self.identity,
+            NOTION + "/v1/comments",
+            deadline,
+            data={
+                "parent": {"page_id": self.page},
+                "rich_text": [
+                    {"type": "text", "text": {"content": _effect_text(body, 2000)}}
+                ],
+            },
+        )

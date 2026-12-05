@@ -741,3 +741,185 @@ def test_worker_skips_provider_error_bodies_and_never_redirects(monkeypatch):
         )
         is None
     )
+
+
+def effect_github(wire=None):
+    from commander.infrastructure.ci_handoff.identity import (
+        EFFECT_PERMISSIONS,
+        PermissionProfile,
+    )
+
+    replies = auth_replies()
+    for index in (1, 2):
+        raw = json.loads(replies[index].body)
+        raw["permissions"] = EFFECT_PERMISSIONS
+        replies[index] = response(raw, replies[index].status)
+    return authenticate_github(
+        CONFIG,
+        timeout=15,
+        profile=PermissionProfile.EFFECT,
+        exchange=wire or Wire(replies),
+        signer=lambda *a, **k: b"s" * 256,
+        clock=lambda: 0,
+        wall_clock=lambda: NOW,
+    )
+
+
+def test_explicit_effect_profile_requests_smallest_scoped_grants():
+    from commander.infrastructure.ci_handoff.identity import (
+        EFFECT_PERMISSIONS,
+        PermissionProfile,
+    )
+
+    replies = auth_replies()
+    for index in (1, 2):
+        raw = json.loads(replies[index].body)
+        raw["permissions"] = EFFECT_PERMISSIONS
+        replies[index] = response(raw, replies[index].status)
+    wire = Wire(replies)
+    identity = effect_github(wire)
+    assert (
+        identity.profile is PermissionProfile.EFFECT
+        and identity.bot_id == CONFIG.bot_id
+    )
+    assert json.loads(wire.calls[2][1]["data"]) == {
+        "repository_ids": [CONFIG.repository_id],
+        "permissions": EFFECT_PERMISSIONS,
+    }
+    assert EFFECT_PERMISSIONS == {**PERMISSIONS, "pull_requests": "write"}
+    assert (
+        EFFECT_PERMISSIONS["contents"] == "read" and "issues" not in EFFECT_PERMISSIONS
+    )
+    assert github().profile is PermissionProfile.READ
+
+
+@pytest.mark.parametrize("index", [1, 2])
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"pull_requests": "read"},
+        {"contents": "write"},
+        {"issues": "write"},
+    ],
+)
+def test_effect_profile_rejects_missing_or_broader_actual_grants(index, patch):
+    from commander.infrastructure.ci_handoff.identity import EFFECT_PERMISSIONS
+
+    replies = auth_replies()
+    for position in (1, 2):
+        raw = json.loads(replies[position].body)
+        raw["permissions"] = {
+            **EFFECT_PERMISSIONS,
+            **(patch if position == index else {}),
+        }
+        replies[position] = response(raw, replies[position].status)
+    wire = Wire(replies)
+    with pytest.raises(EvidenceUnavailable):
+        effect_github(wire)
+    assert len(wire.calls) == index + 1
+
+
+def test_effect_clients_reject_default_read_identity_without_wire():
+    from commander.infrastructure.ci_handoff.transport import (
+        GitHubEffectClient,
+        NotionEffectClient,
+    )
+
+    wire = Wire([])
+    with pytest.raises(EvidenceUnavailable):
+        GitHubEffectClient(github(), exchange=wire)
+    with pytest.raises(EvidenceUnavailable):
+        NotionEffectClient(notion(), page=PAGE, exchange=wire)
+    assert not wire.calls
+
+
+def test_notion_effect_identity_pins_single_page():
+    from commander.infrastructure.ci_handoff.transport import NotionEffectClient
+
+    identity = authenticate_notion(
+        TOKEN,
+        expected_bot_id=BOT,
+        timeout=1,
+        effect_page=PAGE,
+        exchange=Wire([response({"id": BOT, "type": "bot", "name": "AW Automation"})]),
+    )
+    assert identity.effect_page == PAGE
+    with pytest.raises(EvidenceUnavailable):
+        NotionEffectClient(identity, page=BLOCK, exchange=Wire([]))
+    with pytest.raises(EvidenceUnavailable):
+        authenticate_notion(
+            TOKEN,
+            expected_bot_id=BOT,
+            timeout=1,
+            effect_page="../bad",
+            exchange=Wire([]),
+        )
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 429, 500])
+def test_native_ready_denial_or_ambiguity_never_retries(status):
+    from commander.infrastructure.ci_handoff.transport import (
+        Deadline,
+        GitHubEffectClient,
+    )
+
+    wire = Wire([HttpReply(status, TOKEN.encode(), location="https://evil.example")])
+    client = GitHubEffectClient(effect_github(), exchange=wire)
+    with pytest.raises(EvidenceUnavailable) as caught:
+        client.ready("PR_synthetic", Deadline(1))
+    assert TOKEN not in str(caught.value) and len(wire.calls) == 1
+    assert wire.calls[0][0] == GITHUB + "/graphql"
+    assert json.loads(wire.calls[0][1]["data"])["variables"] == {"id": "PR_synthetic"}
+
+
+def test_effect_route_inputs_fail_before_wire():
+    from commander.infrastructure.ci_handoff.transport import (
+        Deadline,
+        GitHubEffectClient,
+        NotionEffectClient,
+    )
+
+    wire = Wire([])
+    gh = GitHubEffectClient(effect_github(), exchange=wire)
+    ni = NotionEffectClient(
+        replace(notion(), effect_page=PAGE), page=PAGE, exchange=wire
+    )
+    calls = [
+        lambda: gh.ready("query{viewer{id}}", Deadline(1)),
+        lambda: gh.comment(True, "body", Deadline(1)),
+        lambda: gh.comments(7, 11, Deadline(1)),
+        lambda: ni.status("Scope", "Approved", Deadline(1)),
+        lambda: ni.comments("bad-cursor", Deadline(1)),
+        lambda: ni.comment("x" * 2001, Deadline(1)),
+    ]
+    for call in calls:
+        with pytest.raises(EvidenceUnavailable):
+            call()
+    assert not wire.calls
+
+
+def test_status_patch_worker_uses_native_method_and_json_headers(monkeypatch):
+    from commander.infrastructure.ci_handoff import transport
+
+    calls = []
+
+    class Opener:
+        def open(self, request, timeout):
+            calls.append(request)
+            return FakeResponse(b"{}")
+
+    monkeypatch.setattr(transport.urllib.request, "build_opener", lambda *a: Opener())
+    parent, child = socket.socketpair()
+    _https_worker(
+        child,
+        NOTION + "/v1/pages/" + PAGE,
+        {"Content-Type": "application/json"},
+        b"{}",
+        1,
+        100,
+        "PATCH",
+    )
+    json.loads(parent.recv(4096))
+    parent.close()
+    assert calls[0].get_method() == "PATCH"
+    assert calls[0].get_header("Content-type") == "application/json"
