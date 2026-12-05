@@ -8,6 +8,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
+from commander.application.ci_handoff.evidence import EvidenceUnavailable
 from commander.application.dispatch.evidence import ReadRefusal
 from commander.application.dispatch.preflight import (
     AssignmentPreflight,
@@ -34,6 +35,14 @@ class ExecutionResult:
     change_evidence: str
     log_directory: str
     exit_code: int
+
+
+class IPostExitHandoff(Protocol):
+    def execute(
+        self, assignment: VerifiedAssignment, result: ExecutionResult
+    ) -> object:
+        """Observe only after outcome persistence and release of execution locks."""
+        ...
 
 
 class IInvocationStore(Protocol):
@@ -83,7 +92,10 @@ def reconcile(previous: PriorInvocation) -> None:
 
 
 def _execute(
-    assignment: VerifiedAssignment, prompt_reference: str, scope: IExecutionScope
+    assignment: VerifiedAssignment,
+    prompt_reference: str,
+    scope: IExecutionScope,
+    post_exit: IPostExitHandoff | None = None,
 ) -> ExecutionResult:
     with scope.acquire(assignment) as resources:
         store, runner = resources.store, resources.runner
@@ -115,24 +127,53 @@ def _execute(
         rc = runner.run(assignment, prompt)
         store.finish(rc)
     # Status inspection must occur after both locks have been released.
-    return store.result(assignment.binding.task, rc)
+    result = store.result(assignment.binding.task, rc)
+    if post_exit is not None:
+        try:
+            post_exit.execute(assignment, result)
+        except (
+            EvidenceUnavailable,
+            ReadRefusal,
+            OSError,
+            ValueError,
+            RuntimeError,
+            KeyboardInterrupt,
+        ):
+            # Automation cannot change the completed Codex result or CLI contract.
+            # Its durable observation/effect journal owns recovery evidence.
+            return result
+    return result
 
 
 class StartUseCase:
-    def __init__(self, preflight: AssignmentPreflight, scope: IExecutionScope):
-        self.preflight, self.scope = preflight, scope
+    def __init__(
+        self,
+        preflight: AssignmentPreflight,
+        scope: IExecutionScope,
+        post_exit: IPostExitHandoff | None = None,
+    ):
+        self.preflight, self.scope, self.post_exit = preflight, scope, post_exit
 
     def execute(self, request: StartAssignment) -> ExecutionResult:
         if type(request) is not StartAssignment:
             raise ReadRefusal("Invalid start input")
-        return _execute(self.preflight.execute(request), request.prompt, self.scope)
+        return _execute(
+            self.preflight.execute(request), request.prompt, self.scope, self.post_exit
+        )
 
 
 class ResumeUseCase:
-    def __init__(self, preflight: AssignmentPreflight, scope: IExecutionScope):
-        self.preflight, self.scope = preflight, scope
+    def __init__(
+        self,
+        preflight: AssignmentPreflight,
+        scope: IExecutionScope,
+        post_exit: IPostExitHandoff | None = None,
+    ):
+        self.preflight, self.scope, self.post_exit = preflight, scope, post_exit
 
     def execute(self, request: ResumeAssignment) -> ExecutionResult:
         if type(request) is not ResumeAssignment:
             raise ReadRefusal("Invalid resume input")
-        return _execute(self.preflight.execute(request), request.prompt, self.scope)
+        return _execute(
+            self.preflight.execute(request), request.prompt, self.scope, self.post_exit
+        )

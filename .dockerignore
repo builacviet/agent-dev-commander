@@ -64,3 +64,5 @@ scripts/*
 !commander/infrastructure/ci_handoff/github_effects.py
 !commander/infrastructure/ci_handoff/notion_effects.py
 !commander/infrastructure/ci_handoff/journal.py
+!commander/application/ci_handoff/post_exit.py
+!commander/composition/ci_handoff_deps.py

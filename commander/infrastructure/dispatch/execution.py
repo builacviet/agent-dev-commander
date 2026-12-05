@@ -52,6 +52,14 @@ def _private_opener(path: str, flags: int) -> int:
     return os.open(path, flags, 0o600)
 
 
+def _coder_environment() -> dict[str, str]:
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("GITHUB_AUTOMATION_", "NOTION_AUTOMATION_"))
+    }
+
+
 def atomic(path: Path, value: object) -> None:
     temp = path.with_suffix(".tmp")
     with open(temp, "x", encoding="utf-8", opener=_private_opener) as stream:
@@ -203,6 +211,7 @@ class CodexProcessRunner:
     def version(self) -> tuple[int, str]:
         result = subprocess.run(
             ["codex", "--version"],
+            env=_coder_environment(),
             umask=0o077,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -251,6 +260,7 @@ class CodexProcessRunner:
                 stdout=out,
                 stderr=err,
                 shell=False,
+                env=_coder_environment(),
                 # Match the CLI child environment without changing the caller umask.
                 umask=0o077,
                 pass_fds=(lock.fileno(), registry_lock.fileno()),
