@@ -581,42 +581,42 @@ def test_legacy_status_keeps_missing_terminal_model_failure(setup):
 
 
 @pytest.mark.parametrize(
-    "case",
+    "case,refusal",
     [
-        "start",
-        "resume",
-        "https-no-suffix",
-        "ssh",
-        "symlink",
-        "extra-fields",
-        "task",
-        "base",
-        "repository",
-        "branch",
-        "missing-worktree",
-        "nested-worktree",
-        "wrong-branch",
-        "wrong-origin",
-        "primary-worktree",
-        "dirty",
-        "ahead",
-        "ancestor",
-        "missing-record",
-        "malformed-record",
-        "list-record",
-        "missing-prompt",
-        "digest",
-        "session",
-        "prior",
-        "model",
-        "effort",
-        "record-before-prompt",
-        "prompt-before-session",
-        "session-before-prior",
-        "auth-before-model",
+        ("start", None),
+        ("resume", None),
+        ("https-no-suffix", None),
+        ("ssh", None),
+        ("symlink", None),
+        ("extra-fields", None),
+        ("task", "Invalid task ID"),
+        ("base", "Invalid base"),
+        ("repository", "Invalid repository"),
+        ("branch", "Invalid task branch"),
+        ("missing-worktree", "OS"),
+        ("nested-worktree", "Worktree mismatch"),
+        ("wrong-branch", "Branch mismatch"),
+        ("wrong-origin", "Repository mismatch"),
+        ("primary-worktree", "Dedicated worktree required"),
+        ("dirty", "Start requires a clean worktree"),
+        ("ahead", "Start requires exact base HEAD"),
+        ("ancestor", "Git verification failed"),
+        ("missing-record", "Missing or invalid record"),
+        ("malformed-record", "Missing or invalid record"),
+        ("list-record", "Invalid record"),
+        ("missing-prompt", "OS"),
+        ("digest", "Authorization record does not match invocation"),
+        ("session", "Invalid session ID"),
+        ("prior", "Resume authorization must identify the prior invocation"),
+        ("model", "Invalid model"),
+        ("effort", "Invalid effort"),
+        ("record-before-prompt", "Missing or invalid record"),
+        ("prompt-before-session", "OS"),
+        ("session-before-prior", "Invalid session ID"),
+        ("auth-before-model", "Authorization record does not match invocation"),
     ]
     + [
-        f"field:{name}"
+        (f"field:{name}", "Authorization record does not match invocation")
         for name in (
             "task",
             "repository",
@@ -633,15 +633,17 @@ def test_legacy_status_keeps_missing_terminal_model_failure(setup):
         )
     ],
 )
-def test_preflight_matches_approved_base_without_lifecycle_effects(setup, case):
+def test_preflight_contract_without_lifecycle_effects(setup, case, refusal):
     import argparse
-    import runpy
 
-    from scripts import codex_dispatch as current
+    from commander.application.dispatch.evidence import ReadRefusal
+    from commander.application.dispatch.preflight import (
+        AssignmentBinding,
+        VerifiedAssignment,
+    )
+    from commander.composition.dispatch_deps import preflight_dependencies
+    from commander.interfaces.cli.assignment import assignment_request
 
-    baseline = runpy.run_path(
-        str(SCRIPT.parents[2] / "tests/fixtures/preflight_baseline.py")
-    )["validate"]
     args = argparse.Namespace(
         command="start",
         session=None,
@@ -730,18 +732,35 @@ def test_preflight_matches_approved_base_without_lifecycle_effects(setup, case):
     if case in ("missing-prompt", "record-before-prompt", "prompt-before-session"):
         Path(args.prompt).unlink()
 
-    def outcome(validate):
-        try:
-            path, authority = validate(args)
-            return "ok", path, json.dumps(authority, sort_keys=True)
-        except (current.Refusal, OSError) as exc:
-            return type(exc), str(exc)
-
-    expected = outcome(baseline)
-    assert outcome(current.validate) == expected
+    request = assignment_request(args)
+    if refusal is None:
+        assert preflight_dependencies().execute(request) == VerifiedAssignment(
+            AssignmentBinding(
+                "TASK-1",
+                "test/repo",
+                setup["record"]["base"],
+                "codex/task",
+                str(work.resolve()),
+                "example-model",
+                "medium",
+                "false",
+                "auto_review",
+                args.command,
+                hashlib.sha256(b"Do the approved task").hexdigest(),
+            ),
+            args.session if args.command == "resume" else None,
+            "run-000001" if args.command == "resume" else None,
+        )
+    elif refusal == "OS":
+        with pytest.raises(FileNotFoundError):
+            preflight_dependencies().execute(request)
+    else:
+        with pytest.raises(ReadRefusal) as error:
+            preflight_dependencies().execute(request)
+        assert str(error.value) == refusal
     assert not (setup["home"] / ".local/state/commander-dispatch").exists()
     assert not (setup["tmp"] / "capture").exists()
-    if expected[0] != "ok":
+    if refusal is not None:
         result = dispatch(
             setup,
             args.command,
@@ -764,6 +783,9 @@ def test_preflight_matches_approved_base_without_lifecycle_effects(setup, case):
             *(["--session", args.session or "!"] if args.command == "resume" else []),
         )
         assert result.returncode == 1
+        message = "local operation failed" if refusal == "OS" else refusal
+        assert result.stderr.strip() == f"dispatch refused: {message}"
+        assert not result.stdout
         assert not (setup["home"] / ".local/state/commander-dispatch").exists()
         assert not (setup["tmp"] / "capture").exists()
 
