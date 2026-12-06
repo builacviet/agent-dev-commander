@@ -1,17 +1,14 @@
 """Layer: Interfaces.
-Responsibility: Map legacy CLI arguments and verified authority serialization.
+Responsibility: Map CLI arguments to typed assignment requests.
 Dependencies: application preflight contracts and standard library.
 """
 
 import argparse
-from dataclasses import asdict
-from pathlib import Path
 
 from commander.application.dispatch.evidence import ReadRefusal
 from commander.application.dispatch.preflight import (
     ResumeAssignment,
     StartAssignment,
-    VerifiedAssignment,
 )
 
 
@@ -24,11 +21,3 @@ def assignment_request(args: argparse.Namespace) -> StartAssignment | ResumeAssi
     if args.command == "resume":
         return ResumeAssignment(**values, session=args.session)
     raise ReadRefusal("Invalid assignment operation")
-
-
-def assignment_response(result: VerifiedAssignment) -> tuple[Path, dict]:
-    authority = asdict(result.binding)
-    if result.session is not None:
-        authority["session"] = result.session
-        authority["prior_invocation"] = result.prior_invocation
-    return Path(result.binding.worktree), authority

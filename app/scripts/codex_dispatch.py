@@ -18,17 +18,10 @@ if __package__ in (None, ""):
 from commander.application.dispatch.evidence import ReadRefusal as Refusal
 from commander.composition.dispatch_deps import (
     execution_dependencies,
-    preflight_dependencies,
     status_dependencies,
 )
-from commander.interfaces.cli.assignment import assignment_request, assignment_response
+from commander.interfaces.cli.assignment import assignment_request
 from commander.interfaces.cli.dispatch import execution_response, status_response
-
-
-def validate(args: argparse.Namespace) -> tuple[Path, dict]:
-    return assignment_response(
-        preflight_dependencies().execute(assignment_request(args))
-    )
 
 
 def main() -> int:
