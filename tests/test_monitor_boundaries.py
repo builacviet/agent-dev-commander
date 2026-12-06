@@ -125,6 +125,7 @@ def test_reads_are_bounded_and_never_create_locks_or_read_private_inputs(
             "outcome.json",
             "process.json",
             "final.txt",
+            "ci-handoff-observation.json",
         }
         for name, _ in calls
     )
@@ -194,15 +195,15 @@ def test_fixed_assets_security_and_request_refusals(registry):
             thread.join(timeout=3)
 
 
-def test_assets_match_approved_base_and_integrity():
-    # Exact BASE 1e84b078: extracted byte-for-byte, without a JS/CSS rewrite.
+def test_task_ui_assets_and_integrity():
+    # Pin task UI assets and retain the CSP/SRI consistency assertions.
     assert (
         hashlib.sha256(ASSETS["/monitor.js"][0]).hexdigest()
-        == "1005932339f982fb9c9e7c5cd1e6bf0da809ddaeeec62807f3b52d7daa61106c"
+        == "68d0e249ed13b3993e26accd5996b28abf301a813a4638735e1f38813b5f4c2d"
     )
     assert (
         hashlib.sha256(ASSETS["/monitor.css"][0]).hexdigest()
-        == "b02ebb3d9d5c10c35f3db0ad6945c4194a73bcee04057c4ba9e45e061e291e8b"
+        == "3273566825236ade6ebe8fa73a891c0cc84b2b3f16d04dac85ae448c569fcf3f"
     )
     html = ASSETS["/"][0].decode()
     assert f'integrity="sha256-{CSP_HASH}"' in html

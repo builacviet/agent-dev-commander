@@ -10,18 +10,31 @@ import json
 import os
 import re
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 
+from commander.application.ci_handoff.evidence import (
+    Binding,
+    EvidenceUnavailable,
+    HandoffRequest,
+)
+from commander.application.ci_handoff.policy import validate_request
+from commander.application.ci_handoff.post_exit import HandoffPins, validate_pins
 from commander.application.monitor.queries import (
     ActivityRow,
     DetailEvidence,
     DetailRequest,
+    Lifecycle,
     Metadata,
     MonitorEvent,
+    recorded_lifecycle,
     validate_selection,
 )
+from commander.infrastructure.ci_handoff import decode_json
+from commander.infrastructure.ci_handoff.journal import FileObservationStore
 from commander.infrastructure.dispatch.invocation_reader import (
     event_evidence,
     process_identity,
@@ -123,7 +136,10 @@ def read_private(path: Path, limit: int, *, tail: bool = False) -> tuple[bytes, 
 
 def record(path: Path) -> dict:
     data, _ = read_private(path, RECORD_LIMIT)
-    value = json.loads(data)
+    try:
+        value = decode_json(data)
+    except EvidenceUnavailable:
+        raise ValueError("invalid record") from None
     if not isinstance(value, dict):
         raise TypeError("invalid record")
     return value
@@ -139,8 +155,7 @@ def timestamp(value: object) -> datetime | None:
         return None
 
 
-def metadata(run: Path, task: str) -> Metadata:
-    value = record(run / "invocation.json")
+def metadata_value(value: dict, run: Path, task: str) -> Metadata:
     if value.get("task") != task or value.get("invocation") != run.name:
         raise ValueError("record identity mismatch")
     started = timestamp(value.get("started_at"))
@@ -156,6 +171,179 @@ def metadata(run: Path, task: str) -> Metadata:
         effort if isinstance(effort, str) and effort in EFFORTS else "unknown",
         started,
     )
+
+
+def inventory(task: Path) -> tuple[str, ...]:
+    entries = list(islice(task.iterdir(), 1001))
+    if len(entries) > 1000:
+        raise ValueError("inventory limit exceeded")
+    names = sorted(entry.name for entry in entries if entry.name.startswith("run-"))
+    if any(not RUN.fullmatch(name) for name in names):
+        raise ValueError("invalid inventory")
+    return tuple(names)
+
+
+def lifecycle(
+    run: Path, meta: dict, outcome: dict, started: datetime | None
+) -> Lifecycle:
+    """Validate the v1 sibling without entering a writer, lock or event reader.
+
+    The producer's pure decoder owns phase/decision/handoff consistency. The
+    Monitor checks the binding against small invocation/outcome records only;
+    it cannot independently authenticate checks, sessions from logs or providers.
+    """
+    try:
+        raw, _ = read_private(run / "ci-handoff-observation.json", 16 * 1024)
+    except FileNotFoundError:
+        if (run / "ci-handoff-observation.json").is_symlink():
+            raise ValueError("unsafe observation") from None
+        return Lifecycle()
+    try:
+        value = decode_json(raw)
+        if (
+            type(value) is not dict
+            or set(value) != {"version", "binding", "observation", "timestamp"}
+            or type(value["version"]) is not int
+            or value["version"] != 1
+        ):
+            raise ValueError
+        bound = value["binding"]
+        if type(bound) is not dict or set(bound) != {
+            "request",
+            "assignment_digest",
+            "pins",
+        }:
+            raise ValueError
+        request_value = bound["request"]
+        if type(request_value) is not dict or set(request_value) != {
+            "binding",
+            "pr",
+            "head",
+            "base",
+        }:
+            raise ValueError
+        request = HandoffRequest(
+            **{**request_value, "binding": Binding(**request_value["binding"])}
+        )
+        validate_request(request)
+        validate_pins(HandoffPins(**bound["pins"]))
+        binding = request.binding
+        if (
+            (
+                binding.task,
+                binding.repository,
+                binding.branch,
+                binding.invocation,
+                request.base,
+            )
+            != (
+                meta.get("task"),
+                meta.get("repository"),
+                meta.get("branch"),
+                run.name,
+                meta.get("base"),
+            )
+            or ("session" in meta and meta["session"] != binding.session)
+            or type(outcome.get("exit_code")) is not int
+            or outcome["exit_code"] != 0
+            or type(outcome.get("worktree_after")) is not dict
+            or outcome["worktree_after"].get("head") != request.head
+            or outcome["worktree_after"].get("dirty") is not False
+        ):
+            raise ValueError
+        # The exact producer digest covers the assignment fields, without
+        # exposing the assignment, digest, pins or session to HTTP consumers.
+        keys = (
+            "task",
+            "repository",
+            "base",
+            "branch",
+            "worktree",
+            "model",
+            "effort",
+            "network",
+            "reviewer",
+            "operation",
+            "prompt_sha256",
+        )
+        assignment = {
+            "binding": {key: meta[key] for key in keys},
+            "session": meta.get("session"),
+            "prior_invocation": meta.get("prior_invocation"),
+        }
+        digest = hashlib.sha256(
+            json.dumps(assignment, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if bound["assignment_digest"] != digest:
+            raise ValueError
+        observation = FileObservationStore._decode(value["observation"])
+        if observation.decision.outcome.value in {"PASS", "FAIL"} and any(
+            item is None
+            for item in (
+                observation.decision.run_id,
+                observation.decision.attempt,
+                observation.decision.tested_merge,
+            )
+        ):
+            raise ValueError
+        observed = timestamp(value["timestamp"])
+        ended = timestamp(outcome.get("ended_at"))
+        if not started or not ended or not observed or not started <= ended <= observed:
+            raise ValueError
+        result = recorded_lifecycle(
+            observation,
+            observed,
+            f"https://github.com/{binding.repository}/pull/{request.pr}",
+            request.head,
+        )
+        reason = result.reason
+        private_values = (
+            binding.session,
+            bound["assignment_digest"],
+            meta.get("worktree"),
+            meta.get("prompt_sha256"),
+            meta.get("prior_invocation"),
+            *bound["pins"].values(),
+        )
+        for private in private_values:
+            if isinstance(private, str) and private:
+                reason = reason.replace(private, "[redacted]")
+        return replace(result, reason=display_text(reason, 256))
+    except (ValueError, TypeError, KeyError, RecursionError, EvidenceUnavailable):
+        return Lifecycle(
+            status="Unknown / Reconcile",
+            reason="Malformed or conflicting recorded evidence",
+        )
+
+
+def overview(run: Path, task: str, latest: bool) -> Metadata | None:
+    try:
+        value = record(run / "invocation.json")
+        meta = metadata_value(value, run, task)
+        outcome = optional_record(run / "outcome.json")
+        try:
+            progress = lifecycle(run, value, outcome, meta.started_at)
+        except (OSError, ValueError, TypeError, RecursionError):
+            progress = Lifecycle(
+                status="Unknown / Reconcile", reason="Recorded evidence unavailable"
+            )
+        if (
+            record(run / "invocation.json") != value
+            or optional_record(run / "outcome.json") != outcome
+        ):
+            progress = Lifecycle(
+                status="Unknown / Reconcile", reason="Invocation changed during read"
+            )
+        return replace(
+            meta,
+            latest=latest,
+            lifecycle=progress,
+            invocation_state="Stopped - reconcile"
+            if type(outcome.get("exit_code")) is int
+            else "Unknown - reconcile",
+        )
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
 
 
 def read_events(run: Path) -> tuple[list[dict], bool]:
@@ -287,17 +475,30 @@ class BoundedMonitorReader:
     def read_history(self) -> tuple[Metadata, ...]:
         if not private_dir(self.root):
             return ()
-        rows = []
-        for task in self.root.iterdir():
-            if not TASK.fullmatch(task.name) or not private_dir(task):
-                continue
-            for run in task.iterdir():
-                if not RUN.fullmatch(run.name) or not private_dir(run):
+
+        def jobs():
+            for task in sorted(self.root.iterdir()):
+                if not TASK.fullmatch(task.name) or not private_dir(task):
                     continue
                 try:
-                    rows.append(metadata(run, task.name))
-                except (OSError, ValueError, TypeError, RecursionError):
+                    names = inventory(task)
+                except (OSError, ValueError):
                     continue
+                for name in names:
+                    run = task / name
+                    if private_dir(run):
+                        yield run, task.name, name == names[-1]
+
+        rows = []
+        pending = iter(jobs())
+        # Submit at most four independent records at once, including queued
+        # work. Application and HTTP remain synchronous; no persistent pool.
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            while batch := tuple(islice(pending, 4)):
+                futures = [executor.submit(overview, *job) for job in batch]
+                rows.extend(
+                    row for future in futures if (row := future.result()) is not None
+                )
         return tuple(rows)
 
     def read_detail(self, request: DetailRequest) -> DetailEvidence:
@@ -305,7 +506,10 @@ class BoundedMonitorReader:
         run = self.root / request.task / request.run
         if not all(private_dir(path) for path in (self.root, run.parent, run)):
             raise ValueError("unsafe selection")
-        meta = metadata(run, request.task)
+        names = inventory(run.parent)
+        meta = overview(run, request.task, bool(names) and names[-1] == run.name)
+        if meta is None:
+            raise ValueError("invalid metadata")
         events, partial = read_events(run)
         outcome = optional_record(run / "outcome.json")
         code = outcome.get("exit_code")
