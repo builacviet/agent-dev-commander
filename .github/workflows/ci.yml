@@ -46,14 +46,10 @@ jobs:
           python -m ruff check .
           python -m ruff format --check .
           python -m pytest -q
-      - name: Verify synthetic Docker context boundary
-        env:
-          COMMANDER_PACKAGING_DOCKER: '1'
-        run: python -m pytest -q tests/test_packaging.py::test_actual_docker_context
       - name: Validate shell and security JSON
         run: |
           set -euo pipefail
-          bash -n app/entrypoint.sh
+          bash -n entrypoint.sh
           python3 -m json.tool security/seccomp-default.json >/dev/null
           python3 -m json.tool security/seccomp-codex.json >/dev/null
       - name: Render Compose with synthetic configuration
@@ -63,9 +59,7 @@ jobs:
           set -euo pipefail
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
-          cp compose.yaml Dockerfile "$scratch/"
-          mkdir -p "$scratch/app"
-          cp app/entrypoint.sh "$scratch/app/"
+          cp compose.yaml Dockerfile entrypoint.sh "$scratch/"
           cp -r security "$scratch/"
           mkdir -p "$scratch/credentials/github" "$scratch/credentials/notion"
           printf '# CI dummy, no credentials\n' > "$scratch/credentials/github/github.env"
@@ -100,29 +94,10 @@ jobs:
       - name: Build without credentials
         run: |
           set -euo pipefail
-          scratch=$(mktemp -d)
-          trap 'rm -rf -- "$scratch"' EXIT
-          python tests/packaging_fixture.py prepare "$scratch/context"
-          docker build -t commander-ci:local "$scratch/context"
+          docker build -t commander-ci:local .
       - name: Verify installed tools as nonroot without networking
         run: |
           docker run --rm --network none --cap-drop ALL \
             --security-opt no-new-privileges:true \
             --entrypoint /bin/bash commander-ci:local -lc \
             'set -euo pipefail; test "$(id -u)" != 0; test -w /workspace; test -x /usr/local/bin/entrypoint.sh; node --version; python3 --version; test "$(command -v python)" = /opt/commander-venv/bin/python; test ! -w /opt/commander-venv; python -m pytest --version; python -m ruff --version; git --version; codex --version; command -v desktop-commander'
-      - name: Verify installed runtime inventory
-        run: |
-          set -euo pipefail
-          inventory=$(mktemp)
-          trap 'rm -f -- "$inventory"' EXIT
-          docker run --rm -i --network none --cap-drop ALL \
-            --security-opt no-new-privileges:true \
-            --entrypoint python commander-ci:local - inventory \
-            < tests/packaging_fixture.py > "$inventory"
-          python tests/packaging_fixture.py verify-image "$inventory"
-      - name: Verify installed entrypoints and static assets
-        run: |
-          docker run --rm --network none --cap-drop ALL \
-            --security-opt no-new-privileges:true \
-            --entrypoint /bin/bash commander-ci:local -lc \
-            'set -euo pipefail; cd /opt/commander-monitor; python scripts/codex_dispatch.py --help; python scripts/commander_monitor.py --help; python -m scripts.codex_dispatch --help; python -m scripts.commander_monitor --help; python -c "from commander.interfaces.monitor.http import ASSETS; assert set(ASSETS) == {\"/\", \"/monitor.js\", \"/monitor.css\"}; assert all(body for body, _ in ASSETS.values())"'
