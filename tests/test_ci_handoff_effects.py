@@ -6,7 +6,6 @@ from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-
 from commander.application.ci_handoff.effects import (
     CompleteHandoff,
     HandoffEvent,

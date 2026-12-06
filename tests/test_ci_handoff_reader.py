@@ -11,7 +11,6 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-
 from commander.application.ci_handoff.evidence import (
     Binding,
     Declaration,

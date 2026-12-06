@@ -4,7 +4,6 @@ from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
-
 from commander.application.dispatch.evidence import ReadRefusal
 from commander.application.dispatch.execution import (
     ExecutionResources,

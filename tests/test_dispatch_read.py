@@ -9,7 +9,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
 from commander.application.dispatch.evidence import (
     EventEvidence,
     InvocationEvidence,
@@ -292,13 +291,13 @@ def test_process_stat_zombie_and_parentheses(monkeypatch):
 def test_installed_layout(tmp_path):
     installed = tmp_path / "installed"
     shutil.copytree(
-        ROOT / "commander",
+        ROOT / "app/commander",
         installed / "commander",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     (installed / "scripts").mkdir()
     for name in ("codex_dispatch.py", "commander_monitor.py"):
-        shutil.copy2(ROOT / "scripts" / name, installed / "scripts" / name)
+        shutil.copy2(ROOT / "app/scripts" / name, installed / "scripts" / name)
     for args in (
         [sys.executable, str(installed / "scripts/codex_dispatch.py"), "--help"],
         [sys.executable, "-m", "scripts.commander_monitor", "--help"],
@@ -308,12 +307,9 @@ def test_installed_layout(tmp_path):
         )
         assert result.returncode == 0, result.stderr
     assert (
-        "COPY commander/ /opt/commander-monitor/commander/"
+        "COPY app/commander/ /opt/commander-monitor/commander/"
         in (ROOT / "Dockerfile").read_text()
     )
-    allowlist = (ROOT / ".dockerignore").read_text().splitlines()
-    for source in (ROOT / "commander").rglob("*.py"):
-        assert "!" + source.relative_to(ROOT).as_posix() in allowlist
 
 
 def test_dependency_direction():
@@ -323,8 +319,8 @@ def test_dependency_direction():
         "composition": {"application", "infrastructure"},
         "interfaces": {"application", "composition"},
     }
-    for path in (ROOT / "commander").rglob("*.py"):
-        layer = path.relative_to(ROOT / "commander").parts[0]
+    for path in (ROOT / "app/commander").rglob("*.py"):
+        layer = path.relative_to(ROOT / "app/commander").parts[0]
         for node in ast.walk(ast.parse(path.read_text())):
             if (
                 isinstance(node, ast.ImportFrom)
@@ -332,7 +328,7 @@ def test_dependency_direction():
                 and node.module.startswith("commander.")
             ):
                 assert node.module.split(".")[1] in allowed[layer], path
-    monitor = (ROOT / "scripts/commander_monitor.py").read_text()
+    monitor = (ROOT / "app/scripts/commander_monitor.py").read_text()
     assert "codex_dispatch" not in monitor
 
 

@@ -2,7 +2,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from commander.application.dispatch.evidence import EventEvidence, UsageValues
 from commander.application.monitor.queries import (
     ActivityRow,

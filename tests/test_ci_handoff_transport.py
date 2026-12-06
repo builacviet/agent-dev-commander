@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-
 from commander.application.ci_handoff.evidence import (
     EvidenceUnavailable,
     TransientReadError,

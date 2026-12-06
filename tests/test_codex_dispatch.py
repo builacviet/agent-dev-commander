@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from commander.application.dispatch.telemetry import summarize_usage
 from commander.infrastructure.dispatch.invocation_reader import invocation_evidence
 from commander.interfaces.cli.dispatch import usage_response
@@ -22,7 +21,7 @@ def telemetry(runs):
     )
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "codex_dispatch.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "app" / "scripts" / "codex_dispatch.py"
 
 
 def call(*argv, cwd=None, env=None):
@@ -641,7 +640,7 @@ def test_preflight_matches_approved_base_without_lifecycle_effects(setup, case):
     from scripts import codex_dispatch as current
 
     baseline = runpy.run_path(
-        str(SCRIPT.parents[1] / "tests/fixtures/preflight_baseline.py")
+        str(SCRIPT.parents[2] / "tests/fixtures/preflight_baseline.py")
     )["validate"]
     args = argparse.Namespace(
         command="start",
@@ -881,7 +880,14 @@ assert os.umask(0o022) == 0o022, "lifecycle changed caller umask"
 print(json.dumps(asdict(result)))
 """
     # Keep umask changes in a disposable caller, away from the pytest process.
-    result = call(sys.executable, "-c", program, json.dumps(values), env=setup["env"])
+    result = call(
+        sys.executable,
+        "-c",
+        program,
+        json.dumps(values),
+        cwd=SCRIPT.parents[1],
+        env=setup["env"],
+    )
     assert result.returncode == 0, result.stderr
     response = json.loads(result.stdout)
     assert response["exit_code"] == exit_code

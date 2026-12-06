@@ -3,7 +3,6 @@
 from dataclasses import replace
 
 import pytest
-
 from commander.application.ci_handoff.evidence import (
     Binding,
     Declaration,
