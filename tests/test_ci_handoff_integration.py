@@ -9,18 +9,6 @@ from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import pytest
-from test_ci_handoff_effects import Rig
-from test_ci_handoff_reader import (
-    BASE,
-    BLOB,
-    HEADING,
-    PAGE,
-    REPO,
-    WORKFLOW_ID,
-)
-from test_ci_handoff_reader import marker_setup as marker_setup  # noqa: PLC0414 -- pytest fixture export
-from test_ci_handoff_reader import setup as setup  # noqa: PLC0414 -- pytest fixture export
-
 from commander.application.ci_handoff.effects import (
     HandoffEvent,
     ReconciliationRequired,
@@ -56,6 +44,17 @@ from commander.infrastructure.ci_handoff.identity import (
 from commander.infrastructure.ci_handoff.journal import FileObservationStore
 from commander.infrastructure.ci_handoff.transport import HttpReply
 from commander.infrastructure.dispatch import execution as dispatch
+from test_ci_handoff_effects import Rig
+from test_ci_handoff_reader import (
+    BASE,
+    BLOB,
+    HEADING,
+    PAGE,
+    REPO,
+    WORKFLOW_ID,
+)
+from test_ci_handoff_reader import marker_setup as marker_setup  # noqa: PLC0414 -- pytest fixture export
+from test_ci_handoff_reader import setup as setup  # noqa: PLC0414 -- pytest fixture export
 
 BOT = "00000000-0000-0000-0000-000000000002"
 

@@ -6,11 +6,6 @@ from dataclasses import asdict, replace
 from unittest.mock import Mock
 
 import pytest
-from test_ci_handoff_integration import integrated as integrated  # noqa: PLC0414
-from test_ci_handoff_integration import observe
-from test_ci_handoff_reader import marker_setup as marker_setup  # noqa: PLC0414
-from test_ci_handoff_reader import setup as setup  # noqa: PLC0414
-
 from commander.application.ci_handoff.evidence import (
     Declaration,
     EvidenceUnavailable,
@@ -29,6 +24,10 @@ from commander.infrastructure.ci_handoff.handoff_source import (
     InvocationOptIn,
 )
 from commander.infrastructure.ci_handoff.transport import GitHubReadClient
+from test_ci_handoff_integration import integrated as integrated  # noqa: PLC0414
+from test_ci_handoff_integration import observe
+from test_ci_handoff_reader import marker_setup as marker_setup  # noqa: PLC0414
+from test_ci_handoff_reader import setup as setup  # noqa: PLC0414
 
 
 def compose(r):

@@ -1,7 +1,6 @@
 from dataclasses import replace
 
 import pytest
-
 from commander.application.dispatch.evidence import ReadRefusal
 from commander.application.dispatch.preflight import (
     AssignmentBinding,

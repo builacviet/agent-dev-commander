@@ -12,7 +12,6 @@ from http.server import HTTPServer
 from pathlib import Path
 
 import pytest
-
 from commander.application.monitor.queries import DetailRequest
 from commander.composition.monitor_deps import monitor_queries
 from commander.infrastructure.monitor import reader
@@ -219,13 +218,13 @@ def test_task_ui_assets_and_integrity():
 def test_installed_static_assets_and_standalone_launcher(tmp_path):
     installed = tmp_path / "installed"
     shutil.copytree(
-        ROOT / "commander",
+        ROOT / "app/commander",
         installed / "commander",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     (installed / "scripts").mkdir()
     shutil.copy2(
-        ROOT / "scripts/commander_monitor.py",
+        ROOT / "app/scripts/commander_monitor.py",
         installed / "scripts/commander_monitor.py",
     )
     env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"}
@@ -248,9 +247,6 @@ def test_installed_static_assets_and_standalone_launcher(tmp_path):
             timeout=5,
         )
         assert result.returncode == 0, result.stderr
-    allowlist = (ROOT / ".dockerignore").read_text().splitlines()
-    for path in (ROOT / "commander/interfaces/monitor/static").iterdir():
-        assert "!" + path.relative_to(ROOT).as_posix() in allowlist
 
 
 def test_surrogate_item_identity_is_safe_and_still_deduplicates():

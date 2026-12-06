@@ -10,8 +10,6 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-from test_commander_monitor import registry as registry  # noqa: PLC0414
-
 from commander.application.ci_handoff.effects import HandoffEvent, HandoffResult
 from commander.application.ci_handoff.evidence import (
     Binding,
@@ -32,6 +30,7 @@ from commander.application.monitor.queries import DetailRequest, HistoryQuery
 from commander.composition.monitor_deps import monitor_queries
 from commander.infrastructure.monitor import reader
 from commander.interfaces.monitor.http import ASSETS, detail_response, metadata_response
+from test_commander_monitor import registry as registry  # noqa: PLC0414
 
 REPO = "builacviet/agent-dev-commander"
 HEAD, BASE, MERGE = "a" * 40, "b" * 40, "c" * 40

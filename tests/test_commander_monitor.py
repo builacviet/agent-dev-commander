@@ -5,7 +5,6 @@ from http.client import HTTPConnection
 from http.server import HTTPServer
 
 import pytest
-
 from commander.application.monitor.queries import ACTIVITY_LIMIT, DetailRequest
 from commander.application.monitor.queries import activity_rows as typed_activity_rows
 from commander.composition.monitor_deps import monitor_queries
@@ -217,7 +216,7 @@ def test_remote_entrypoint_requires_private_registry(tmp_path):
         "PATH": str(fake_bin) + ":/usr/bin:/bin",
         "REPO_DIR": str(repo),
     }
-    entrypoint = Path(__file__).resolve().parents[1] / "entrypoint.sh"
+    entrypoint = Path(__file__).resolve().parents[1] / "app/entrypoint.sh"
 
     def invoke():
         return subprocess.run(
