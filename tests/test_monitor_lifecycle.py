@@ -569,3 +569,160 @@ def test_reason_cannot_echo_private_binding_or_pins(observed):
         "/synthetic/worktree",
     ):
         assert private not in progress["reason"]
+
+
+@pytest.mark.parametrize("view", ["history", "detail"])
+@pytest.mark.parametrize("change", ["newer", "malformed", "unavailable"])
+def test_inventory_changes_during_projection_invalidate_latest(
+    observed, monkeypatch, view, change
+):
+    root, run, save = observed
+    save("complete", "PASS", "READY_FOR_TL_REVIEW")
+    original = reader.lifecycle
+
+    def interleave(*args):
+        progress = original(*args)
+        # Occurs after the selection inventory and before the record completes.
+        if change == "newer":
+            (run.parent / "run-000002").mkdir(mode=0o700)
+        elif change == "malformed":
+            (run.parent / "run-incomplete").mkdir(mode=0o700)
+        else:
+
+            def unavailable(_):
+                raise OSError("synthetic unavailable")
+
+            monkeypatch.setattr(reader, "inventory", unavailable)
+        return progress
+
+    monkeypatch.setattr(reader, "lifecycle", interleave)
+    queries = monitor_queries(root)
+    row = (
+        queries.history.execute()[0]
+        if view == "history"
+        else queries.detail.execute(DetailRequest("TASK-1", run.name)).metadata
+    )
+    assert row.latest is False
+    assert row.lifecycle.status == "Unknown / Reconcile"
+    assert row.lifecycle.ci_outcome is row.lifecycle.handoff is None
+
+
+@pytest.mark.parametrize("activity", [False, True])
+@pytest.mark.parametrize(
+    "change", ["exit", "head", "dirty", "metadata", "missing-outcome"]
+)
+def test_detail_changes_during_log_read_invalidate_lifecycle(
+    observed, monkeypatch, activity, change
+):
+    root, run, save = observed
+    save("complete", "PASS", "READY_FOR_TL_REVIEW")
+    original = reader.read_events
+
+    def interleave(path):
+        events = original(path)
+        outcome = json.loads((run / "outcome.json").read_text())
+        if change == "exit":
+            outcome["exit_code"] = 1
+        elif change == "head":
+            outcome["worktree_after"]["head"] = "9" * 40
+        elif change == "dirty":
+            outcome["worktree_after"]["dirty"] = True
+        elif change == "metadata":
+            meta = json.loads((run / "invocation.json").read_text())
+            meta["base"] = "9" * 40
+            write(run, "invocation.json", meta)
+        if change == "missing-outcome":
+            (run / "outcome.json").unlink()
+        else:
+            write(run, "outcome.json", outcome)
+        return events
+
+    monkeypatch.setattr(reader, "read_events", interleave)
+    result = monitor_queries(root).detail.execute(
+        DetailRequest("TASK-1", run.name, activity)
+    )
+    assert result.metadata.latest is True
+    assert result.metadata.lifecycle.status == "Unknown / Reconcile"
+    assert (
+        result.metadata.lifecycle.ci_outcome
+        is result.metadata.lifecycle.handoff
+        is None
+    )
+    assert result.event_count == 4
+    assert result.usage.input_tokens == 100
+    assert result.partial is False
+    assert result.exit_code == (
+        1 if change == "exit" else None if change == "missing-outcome" else 0
+    )
+
+
+def test_history_rechecks_inventory_after_later_worker_batches(observed, monkeypatch):
+    root, run, save = observed
+    save("complete", "PASS", "READY_FOR_TL_REVIEW")
+    for number in range(1, 5):
+        task = f"Z-TASK-{number}"
+        other = root / task / run.name
+        other.parent.mkdir(mode=0o700)
+        shutil.copytree(run, other)
+        meta = json.loads((other / "invocation.json").read_text())
+        meta["task"] = task
+        write(other, "invocation.json", meta)
+    original = reader.overview
+
+    def interleave(path, task, latest):
+        row = original(path, task, latest)
+        # The fifth job runs in the second batch, after TASK-1 was read.
+        if task == "Z-TASK-4":
+            (run.parent / "run-000002").mkdir(mode=0o700)
+        return row
+
+    monkeypatch.setattr(reader, "overview", interleave)
+    rows = monitor_queries(root).history.execute()
+    old = next(row for row in rows if row.task == "TASK-1")
+    assert old.latest is False
+    assert old.lifecycle.status == "Unknown / Reconcile"
+    assert old.lifecycle.handoff is None
+    assert all(row.latest for row in rows if row.task != "TASK-1")
+
+
+def test_detail_rechecks_inventory_after_telemetry(observed, monkeypatch):
+    root, run, save = observed
+    save("complete", "PASS", "READY_FOR_TL_REVIEW")
+    original = reader.read_events
+
+    def interleave(path):
+        events = original(path)
+        (run.parent / "run-000002").mkdir(mode=0o700)
+        return events
+
+    monkeypatch.setattr(reader, "read_events", interleave)
+    result = monitor_queries(root).detail.execute(DetailRequest("TASK-1", run.name))
+    response = detail_response(result)
+    assert response["latest"] is False
+    assert response["lifecycle"]["status"] == "Unknown / Reconcile"
+    assert response["lifecycle"]["handoff"] is None
+    assert response["event_count"] == 4
+
+
+def test_detail_rechecks_outcome_after_final_activity_read(observed, monkeypatch):
+    root, run, save = observed
+    save("complete", "PASS", "READY_FOR_TL_REVIEW")
+    original = reader.final_message
+
+    def interleave(path):
+        final = original(path)
+        outcome = json.loads((run / "outcome.json").read_text())
+        outcome["exit_code"] = 1
+        write(run, "outcome.json", outcome)
+        return final
+
+    monkeypatch.setattr(reader, "final_message", interleave)
+    result = monitor_queries(root).detail.execute(
+        DetailRequest("TASK-1", run.name, True)
+    )
+    response = detail_response(result)
+    assert response["latest"] is True
+    assert response["lifecycle"]["status"] == "Unknown / Reconcile"
+    assert response["lifecycle"]["handoff"] is None
+    assert response["event_count"] == 4
+    assert response["activity"]

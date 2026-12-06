@@ -183,6 +183,24 @@ def inventory(task: Path) -> tuple[str, ...]:
     return tuple(names)
 
 
+def reconcile_latest(meta: Metadata, task: Path, expected: tuple[str, ...]) -> Metadata:
+    if not meta.latest:
+        return meta
+    try:
+        unchanged = private_dir(task) and inventory(task) == expected
+    except (OSError, ValueError):
+        unchanged = False
+    if unchanged:
+        return meta
+    return replace(
+        meta,
+        latest=False,
+        lifecycle=Lifecycle(
+            status="Unknown / Reconcile", reason="Task inventory changed during read"
+        ),
+    )
+
+
 def lifecycle(
     run: Path, meta: dict, outcome: dict, started: datetime | None
 ) -> Lifecycle:
@@ -316,7 +334,9 @@ def lifecycle(
         )
 
 
-def overview(run: Path, task: str, latest: bool) -> Metadata | None:
+def _overview_snapshot(
+    run: Path, task: str, latest: bool
+) -> tuple[Metadata, dict, dict] | None:
     try:
         value = record(run / "invocation.json")
         meta = metadata_value(value, run, task)
@@ -334,16 +354,25 @@ def overview(run: Path, task: str, latest: bool) -> Metadata | None:
             progress = Lifecycle(
                 status="Unknown / Reconcile", reason="Invocation changed during read"
             )
-        return replace(
-            meta,
-            latest=latest,
-            lifecycle=progress,
-            invocation_state="Stopped - reconcile"
-            if type(outcome.get("exit_code")) is int
-            else "Unknown - reconcile",
+        return (
+            replace(
+                meta,
+                latest=latest,
+                lifecycle=progress,
+                invocation_state="Stopped - reconcile"
+                if type(outcome.get("exit_code")) is int
+                else "Unknown - reconcile",
+            ),
+            value,
+            outcome,
         )
     except (OSError, ValueError, TypeError, RecursionError):
         return None
+
+
+def overview(run: Path, task: str, latest: bool) -> Metadata | None:
+    snapshot = _overview_snapshot(run, task, latest)
+    return snapshot[0] if snapshot is not None else None
 
 
 def read_events(run: Path) -> tuple[list[dict], bool]:
@@ -476,6 +505,8 @@ class BoundedMonitorReader:
         if not private_dir(self.root):
             return ()
 
+        inventories = {}
+
         def jobs():
             for task in sorted(self.root.iterdir()):
                 if not TASK.fullmatch(task.name) or not private_dir(task):
@@ -484,6 +515,7 @@ class BoundedMonitorReader:
                     names = inventory(task)
                 except (OSError, ValueError):
                     continue
+                inventories[task.name] = names
                 for name in names:
                     run = task / name
                     if private_dir(run):
@@ -499,7 +531,12 @@ class BoundedMonitorReader:
                 rows.extend(
                     row for future in futures if (row := future.result()) is not None
                 )
-        return tuple(rows)
+        # Recheck after every worker has completed, including later batches.
+        # A changed/unreadable inventory cannot leave an older PASS as latest.
+        return tuple(
+            reconcile_latest(row, self.root / row.task, inventories[row.task])
+            for row in rows
+        )
 
     def read_detail(self, request: DetailRequest) -> DetailEvidence:
         validate_selection(request)
@@ -507,9 +544,12 @@ class BoundedMonitorReader:
         if not all(private_dir(path) for path in (self.root, run.parent, run)):
             raise ValueError("unsafe selection")
         names = inventory(run.parent)
-        meta = overview(run, request.task, bool(names) and names[-1] == run.name)
-        if meta is None:
+        snapshot = _overview_snapshot(
+            run, request.task, bool(names) and names[-1] == run.name
+        )
+        if snapshot is None:
             raise ValueError("invalid metadata")
+        meta, metadata_snapshot, outcome_snapshot = snapshot
         events, partial = read_events(run)
         outcome = optional_record(run / "outcome.json")
         code = outcome.get("exit_code")
@@ -524,7 +564,7 @@ class BoundedMonitorReader:
             and start.isdecimal()
             and process_identity(pid) == start
         )
-        return DetailEvidence(
+        evidence = DetailEvidence(
             meta,
             tuple(normalize_event(e, activity=request.activity) for e in events),
             partial,
@@ -533,3 +573,19 @@ class BoundedMonitorReader:
             timestamp(outcome.get("ended_at")),
             final_message(run) if request.activity and exit_code is not None else "",
         )
+        # Telemetry/final reads can interleave with atomic invocation updates.
+        # Keep the selected telemetry, but invalidate the lifecycle if its
+        # exact metadata/outcome snapshot no longer agrees with the response.
+        if (
+            optional_record(run / "invocation.json") != metadata_snapshot
+            or outcome != outcome_snapshot
+            or optional_record(run / "outcome.json") != outcome_snapshot
+        ):
+            meta = replace(
+                meta,
+                lifecycle=Lifecycle(
+                    status="Unknown / Reconcile",
+                    reason="Invocation changed during detail read",
+                ),
+            )
+        return replace(evidence, metadata=reconcile_latest(meta, run.parent, names))
