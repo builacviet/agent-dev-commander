@@ -9,3 +9,7 @@ font:13px/1.55 ui-monospace,Consolas,monospace}
 .command .label{color:#7dd3fc}.command-output{color:#cbd5e1;margin-top:6px}
 .file .label{color:#fcd34d}.final .label{color:#86efac}
 .notice{color:#fcd34d;padding-bottom:8px}small{color:#94a3b8}
+
+#overview p{padding:10px;background:#182531;border-radius:6px}
+#lifecycle{line-height:1.8;overflow-wrap:anywhere;padding-bottom:16px}
+a{color:#93c5fd}summary{cursor:pointer;font-weight:bold;padding:12px 0}

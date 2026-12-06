@@ -31,12 +31,19 @@ CSP_HASH = base64.b64encode(hashlib.sha256(ASSETS["/monitor.js"][0]).digest()).d
 
 
 def metadata_response(meta: Metadata) -> dict:
+    lifecycle = asdict(meta.lifecycle)
+    lifecycle["observed_at"] = (
+        meta.lifecycle.observed_at.isoformat() if meta.lifecycle.observed_at else None
+    )
     return {
         "task": meta.task,
         "run": meta.run,
         "model": meta.model,
         "effort": meta.effort,
         "started_at": meta.started_at.isoformat() if meta.started_at else None,
+        "latest": meta.latest,
+        "invocation_state": meta.invocation_state,
+        "lifecycle": lifecycle,
     }
 
 
