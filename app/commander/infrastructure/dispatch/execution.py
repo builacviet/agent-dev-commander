@@ -4,6 +4,7 @@ Dependencies: application execution contracts, existing read adapters, standard 
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -18,6 +19,7 @@ from commander.application.dispatch.execution import (
     ExecutionResources,
     ExecutionResult,
     PriorInvocation,
+    ReceiptContextPins,
 )
 from commander.application.dispatch.preflight import VerifiedAssignment
 from commander.application.dispatch.status import interpret
@@ -185,6 +187,31 @@ class FileInvocationStore:
                 "codex_version": version,
             },
         )
+
+    def receipt_prompt(self, prompt: str, pins: ReceiptContextPins) -> str:
+        # The immutable invocation metadata is written before Codex starts.
+        atomic(
+            self.run / "receipt-pins.json",
+            {"page": pins.page, "revision": pins.revision},
+        )
+        effective = (
+            prompt
+            + "\n\nAutomation opt-in: after local verification and Draft publication, "
+            + "obtain receipt context using python /opt/commander-monitor/scripts/codex_dispatch.py "
+            + f"receipt-context --task {self.task_dir.name} --invocation {self.run.name}. "
+            + "Use only that output and the actual PR number and current HEAD for "
+            + "github-coder --receipt-v1. If context or checks are unavailable, "
+            + "stop and follow the manual blocker path; never guess or declare false PASS. "
+            + "After receipt publication exit without waiting for CI or routing Notion."
+        )
+        atomic(
+            self.run / "effective-prompt.json",
+            {
+                "prompt": effective,
+                "sha256": hashlib.sha256(effective.encode("utf-8")).hexdigest(),
+            },
+        )
+        return effective
 
     def finish(self, rc: int) -> None:
         run, worktree = self.run, self.worktree

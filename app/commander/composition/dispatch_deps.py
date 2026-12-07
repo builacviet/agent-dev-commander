@@ -18,6 +18,7 @@ from commander.infrastructure.dispatch.assignment_reader import (
 )
 from commander.infrastructure.dispatch.execution import FileExecutionScope
 from commander.infrastructure.dispatch.invocation_reader import FileInvocationReader
+from commander.infrastructure.dispatch.receipt_context import receipt_context
 
 
 def status_dependencies() -> tuple[StatusUseCase, dict[str, dict]]:
@@ -39,3 +40,8 @@ def execution_dependencies(
     return StartUseCase(preflight, scope, post_exit), ResumeUseCase(
         preflight, scope, post_exit
     )
+
+
+def receipt_context_for(task: str, invocation: str) -> dict:
+    root = Path.home() / ".local" / "state" / "commander-dispatch"
+    return receipt_context(root, task, invocation)

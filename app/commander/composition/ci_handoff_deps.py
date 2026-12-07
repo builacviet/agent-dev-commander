@@ -3,6 +3,7 @@ Responsibility: Construct offline-injected post-exit dependencies; default disab
 Dependencies: CI application contracts and existing CI infrastructure adapters.
 """
 
+import json
 import os
 import re
 import stat
@@ -21,7 +22,7 @@ from commander.application.ci_handoff.post_exit import (
     validate_pins,
 )
 from commander.application.dispatch.evidence import ReadRefusal
-from commander.application.dispatch.execution import ExecutionResult
+from commander.application.dispatch.execution import ExecutionResult, ReceiptContextPins
 from commander.application.dispatch.preflight import VerifiedAssignment
 from commander.infrastructure.ci_handoff import decode_json, object_value
 from commander.infrastructure.ci_handoff.github import (
@@ -254,8 +255,16 @@ class DeferredAuthorizedHandoff:
         inputs: Callable[
             [VerifiedAssignment, ExecutionResult], AuthorizedHandoffInputs | None
         ],
+        validate_assignment: Callable[[VerifiedAssignment], None] | None = None,
     ):
         self.inputs = inputs
+        self.validate_assignment = validate_assignment
+        self.receipt_pins = None
+
+    def prepare_dispatch(self, assignment: VerifiedAssignment):
+        if self.validate_assignment is not None:
+            self.validate_assignment(assignment)
+        return self.receipt_pins
 
     def execute(self, assignment: VerifiedAssignment, result: ExecutionResult):
         if (
@@ -336,12 +345,17 @@ def launcher(reference: str | None) -> DeferredAuthorizedHandoff | None:
     except (OSError, ValueError, TypeError, EvidenceUnavailable):
         raise ReadRefusal("Invalid explicit Automation authorization") from None
 
-    def inputs(assignment, result):
+    def validate_assignment(assignment):
+        if assignment.binding.repository != "builacviet/agent-dev-commander":
+            raise ReadRefusal("Automation requires Commander repository")
         expected = authority_record(assignment)
         if authority != expected or any(
             type(authority[k]) is not type(v) for k, v in expected.items()
         ):
-            raise EvidenceUnavailable("Automation authorization assignment mismatch")
+            raise ReadRefusal("Automation authorization assignment mismatch")
+
+    def inputs(assignment, result):
+        validate_assignment(assignment)
         root = Path.home() / ".local" / "state" / "commander-dispatch"
         observation = RegistryReader(root).completed(assignment, result)
         if not re.fullmatch(r"[0-9a-f]{40}", observation.head):
@@ -391,4 +405,61 @@ def launcher(reference: str | None) -> DeferredAuthorizedHandoff | None:
             hosts,
         )
 
-    return DeferredAuthorizedHandoff(inputs)
+    hook = DeferredAuthorizedHandoff(inputs, validate_assignment)
+    hook.receipt_pins = ReceiptContextPins(pins.page, pins.revision)
+    return hook
+
+
+def prepare_manifest(
+    assignment: VerifiedAssignment, inputs_path: str, destination: str
+):
+    """Prepare a fresh private manifest from preflight and independently pinned inputs."""
+    if assignment.binding.repository != "builacviet/agent-dev-commander":
+        raise ReadRefusal("Automation requires Commander repository")
+    try:
+        source = Path(inputs_path).absolute()
+        target = Path(destination).absolute()
+        if (
+            source.resolve(strict=True) != source
+            or target.parent.resolve(strict=True) != target.parent
+        ):
+            raise ValueError
+        worktree = Path(assignment.binding.worktree).resolve(strict=True)
+        if target == worktree or worktree in target.parents:
+            raise ValueError
+        fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                raise ValueError
+            data = stream.read(65537)
+        if len(data) > 65536:
+            raise ValueError
+        values = object_value(decode_json(data))
+        if set(values) != {
+            "pins",
+            "github_account_id",
+            "github_repository_id",
+            "approved_blocks",
+            "trusted_log_hosts",
+        }:
+            raise ValueError
+        manifest = {"assignment": authority_record(assignment), **values}
+        fd = os.open(
+            target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(manifest, stream, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+            launcher(str(target))
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+    except (OSError, ValueError, TypeError, EvidenceUnavailable):
+        raise ReadRefusal("Cannot prepare explicit Automation authorization") from None
