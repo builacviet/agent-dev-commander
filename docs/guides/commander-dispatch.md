@@ -66,7 +66,9 @@ Automation remains disabled in the default CLI. No environment setting, receipt,
 operator JSON file or successful Codex exit enables it. The existing injection
 seam is `execution_dependencies(post_exit=...)`, assembled with
 `authorized_post_exit_dependencies(...)`; it is for a separately verified trusted
-launcher. Reuse that engine rather than launching another Codex session.
+launcher. The deferred composition adapter can receive the trusted input factory
+after execution; it is not a live launcher. Reuse that engine rather than
+launching another Codex session.
 
 A trusted launcher must bind explicit approval to the exact assignment, approved
 Notion revision and identities for each invocation. Obtain the resulting HEAD,
@@ -81,10 +83,10 @@ provide this boundary without an additional approved execution/isolation design.
 PERF-05-GOLIVE-01 permits no new privilege, sudo, Docker socket, service or
 container. Consequently trusted-launcher activation and its credential/authority
 boundary are BLOCKED, not proven by offline tests. Keep dedicated Automation
-credentials in the existing Windows host `credentials/` directories. Compose
-explicitly blanks the four Automation settings from shared env files and does
-not mount an Automation PEM. This prevents those configured inputs entering the
-Coder container; it does not prove a complete host/container isolation boundary.
+credentials in the existing Windows host `credentials/` directories. Compose loads the Automation settings from the shared env files and mounts the
+Automation PEM read-only. These settings are provisioning only: the mount and
+shared UID do not isolate credentials or establish launcher authority. Do not
+activate Automation in this configuration.
 Never use Coder, TL or Owner credentials as an Automation fallback.
 
 Receipt v1 remains an authenticated declaration, not independent local PASS or

@@ -17,6 +17,8 @@ from commander.application.ci_handoff.post_exit import (
     PostExitHandoff,
     validate_pins,
 )
+from commander.application.dispatch.execution import ExecutionResult
+from commander.application.dispatch.preflight import VerifiedAssignment
 from commander.infrastructure.ci_handoff.github import (
     GitHubEvidenceReader,
     IRunEventSource,
@@ -227,3 +229,41 @@ def authorized_post_exit_dependencies(
         monotonic=monotonic,
         sleep=sleep,
     )
+
+
+class DeferredAuthorizedHandoff:
+    """Compose per-invocation inputs only after dispatcher releases its locks.
+
+    The supplied factory belongs to a separately verified trusted launcher.
+    This adapter does not establish isolation or make environment variables
+    an authorization source.
+    """
+
+    def __init__(
+        self,
+        inputs: Callable[
+            [VerifiedAssignment, ExecutionResult], AuthorizedHandoffInputs | None
+        ],
+    ):
+        self.inputs = inputs
+
+    def execute(self, assignment: VerifiedAssignment, result: ExecutionResult):
+        if (
+            result.state != "STOPPED_RECONCILE"
+            or result.exit_code != 0
+            or result.task != assignment.binding.task
+        ):
+            return None
+        inputs = self.inputs(assignment, result)
+        if inputs is None:
+            return None
+        if type(inputs) is not AuthorizedHandoffInputs:
+            raise EvidenceUnavailable("Explicit authorized handoff inputs required")
+        if inputs.opt_in is None:
+            return None
+        if inputs.opt_in.assignment != assignment:
+            raise EvidenceUnavailable("Assignment differs from operator opt-in")
+        operation = authorized_post_exit_dependencies(inputs)
+        if operation is not None:
+            return operation.execute(assignment, result)
+        return None
