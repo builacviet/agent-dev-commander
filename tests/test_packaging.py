@@ -80,3 +80,31 @@ def test_actual_docker_context(tmp_path):
     assert actual - {"Dockerfile", ".dockerignore"} == expected
     for name in expected:
         assert (exported / name).read_bytes() == (context / name).read_bytes()
+
+
+def test_monitor_script_checkout_preserves_integrity(tmp_path):
+    """Windows checkout must preserve the bytes covered by the SRI hash."""
+    import base64
+    import hashlib
+
+    script = "app/commander/interfaces/monitor/static/monitor.js"
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.autocrlf=true",
+            "checkout-index",
+            "--force",
+            f"--prefix={tmp_path.as_posix()}/",
+            script,
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    digest = base64.b64encode(
+        hashlib.sha256((tmp_path / script).read_bytes()).digest()
+    ).decode()
+    html = (ROOT / script).with_name("index.html").read_text()
+    assert f'integrity="sha256-{digest}"' in html
