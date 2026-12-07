@@ -626,3 +626,20 @@ def test_historical_receipt_never_substitutes_for_current(concrete, damage):
     with pytest.raises(EvidenceUnavailable):
         r.operation.candidates._receipt(request, ReadBudget(15, r.s.clock.now))
     assert not r.writes
+
+
+def test_receipt_v1_publisher_comment_format_is_consumed(concrete):
+    # Exact compact JSON, fence and marker emitted by github-coder receipt-v1.
+    import hashlib
+
+    r = concrete
+    receipt = r.receipt
+    identity = f"{receipt['repository']}\n{receipt['task']}\n{receipt['pr']}\n{receipt['invocation']}"
+    marker = hashlib.sha256(identity.encode("ascii")).hexdigest()
+    encoded = json.dumps(
+        receipt, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    )
+    r.comment["body"] = (
+        f"```{RECEIPT}\n{encoded}\n```\n\n<!-- coder-receipt:v1:{marker} -->"
+    )
+    assert observe(r).observation.decision.outcome is Outcome.PASS

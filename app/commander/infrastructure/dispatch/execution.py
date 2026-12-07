@@ -18,6 +18,7 @@ from commander.application.dispatch.execution import (
     ExecutionResources,
     ExecutionResult,
     PriorInvocation,
+    ReceiptContextPins,
 )
 from commander.application.dispatch.preflight import VerifiedAssignment
 from commander.application.dispatch.status import interpret
@@ -184,6 +185,23 @@ class FileInvocationStore:
                 "codex_path": shutil.which("codex"),
                 "codex_version": version,
             },
+        )
+
+    def receipt_prompt(self, prompt: str, pins: ReceiptContextPins) -> str:
+        # The immutable invocation metadata is written before Codex starts.
+        atomic(
+            self.run / "receipt-pins.json",
+            {"page": pins.page, "revision": pins.revision},
+        )
+        return (
+            prompt
+            + "\n\nAutomation opt-in: after local verification and Draft publication, "
+            + "obtain receipt context using python /opt/commander-monitor/scripts/codex_dispatch.py "
+            + f"receipt-context --task {self.task_dir.name} --invocation {self.run.name}. "
+            + "Use only that output and the actual PR number and current HEAD for "
+            + "github-coder --receipt-v1. If context or checks are unavailable, "
+            + "stop and follow the manual blocker path; never guess or declare false PASS. "
+            + "After receipt publication exit without waiting for CI or routing Notion."
         )
 
     def finish(self, rc: int) -> None:

@@ -37,6 +37,12 @@ class ExecutionResult:
     exit_code: int
 
 
+@dataclass(frozen=True)
+class ReceiptContextPins:
+    page: str
+    revision: str
+
+
 class IPostExitHandoff(Protocol):
     def execute(
         self, assignment: VerifiedAssignment, result: ExecutionResult
@@ -53,6 +59,7 @@ class IInvocationStore(Protocol):
     def create(
         self, assignment: VerifiedAssignment, prompt: str, version: str
     ) -> None: ...
+    def receipt_prompt(self, prompt: str, pins: ReceiptContextPins) -> str: ...
     def finish(self, exit_code: int) -> None: ...
     def result(self, task: str, exit_code: int) -> ExecutionResult: ...
 
@@ -97,6 +104,8 @@ def _execute(
     scope: IExecutionScope,
     post_exit: IPostExitHandoff | None = None,
 ) -> ExecutionResult:
+    prepare = getattr(type(post_exit), "prepare_dispatch", None)
+    pins = prepare(post_exit, assignment) if prepare is not None else None
     with scope.acquire(assignment) as resources:
         store, runner = resources.store, resources.runner
         runs = store.history()
@@ -124,6 +133,8 @@ def _execute(
         ):
             raise ReadRefusal("Invalid prompt")
         store.create(assignment, prompt, version)
+        if pins is not None:
+            prompt = store.receipt_prompt(prompt, pins)
         rc = runner.run(assignment, prompt)
         store.finish(rc)
     # Status inspection must occur after both locks have been released.

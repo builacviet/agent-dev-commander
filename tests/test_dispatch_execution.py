@@ -415,3 +415,18 @@ def test_version_probe_also_strips_automation_environment(monkeypatch):
         0,
         "codex-cli 0.174.0",
     )
+
+
+def test_opt_in_validation_refuses_before_scope_or_process(lifecycle):
+    trace, preflight, scope, store, runner, request, _ = lifecycle
+
+    class RefusingHook:
+        def prepare_dispatch(self, assignment):
+            raise ReadRefusal("Automation authorization assignment mismatch")
+
+    with pytest.raises(ReadRefusal, match="assignment mismatch"):
+        StartUseCase(preflight, scope, RefusingHook()).execute(request)
+    assert trace == ["preflight"]
+
+    store.create.assert_not_called()
+    runner.run.assert_not_called()

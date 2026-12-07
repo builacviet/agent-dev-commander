@@ -76,12 +76,30 @@ The file contains exactly:
 - `github_account_id`, `github_repository_id`: independently verified numeric IDs;
 - `approved_blocks`, `trusted_log_hosts`: independently verified string lists.
 
-The launcher snapshots the manifest before Codex starts. After the execution
-locks are released it checks exact assignment, latest successful terminal
-event, zero exit, clean HEAD, and session/invocation from the registry; only then
-does it authenticate the dedicated Automation identities and invoke the existing
-engine. Missing, invalid or mismatched inputs fail closed for Automation.
-The completed dispatch response is preserved.
+To prepare it, put the five independent fields (`pins`, `github_account_id`,
+`github_repository_id`, `approved_blocks`, `trusted_log_hosts`) in a private
+mode-0600 JSON input outside the worktree. With the same ordinary start/resume
+arguments and authorization intended for this invocation, run the dispatcher
+with `--automation-inputs INPUT --prepare-automation-authorization OUTPUT`.
+This verifies the assignment and writes a new private manifest without launching
+Codex. It never overwrites a file. Verify the independently sourced pins and then
+use the same invocation arguments with `--automation-authorization OUTPUT`.
+Every correction needs fresh authorization, inputs and output.
+
+The launcher snapshots the manifest and checks its assignment against preflight
+before execution; missing, invalid or mismatched inputs refuse the dispatch.
+For opt-in only, the prompt directs Coder to `receipt-context --task TASK
+--invocation RUN`, which reads task, branch, base and invocation from the private
+dispatch record, page/revision from its opt-in snapshot and the unique session
+from recorded `thread.started`. Resume must match the recorded session. A missing,
+partial, duplicate or inconsistent record refuses context; follow manual blocker
+handling, never guess. Obtain PR number and HEAD from actual publication. Supply
+this context and only verified checks to the installed `github-coder --receipt-v1`.
+
+After execution locks are released, the launcher checks latest successful terminal
+event, zero exit, clean HEAD and session/invocation from the registry; only then
+does it authenticate dedicated Automation identities and invoke the existing
+engine. The completed dispatch response is preserved.
 
 Compose provisions dedicated Automation ENV/PEM from the existing host
 credentials directory. The approved r2 development trust model accepts the
@@ -97,8 +115,7 @@ the Conversation, including their previous HEAD/revision. They cannot substitute
 for the current receipt. Current duplicates/conflicts, future invocations,
 malformed receipts and mismatched actors/bindings refuse handoff. Each correction
 needs fresh invocation authorization and a receipt bound to its current HEAD.
-Producer/role/installed-skill synchronization remains pending in a separate
-increment; this guide does not amend their governing instructions.
+The installed receipt-v1 skill must be synchronized and verified before a separately authorized pilot.
 
 Until the separately approved pilot is verified, use the current
 manual Coder verification, Draft PR, exact HEAD/base/merge CI evidence, GitHub
@@ -108,3 +125,15 @@ and reconcile before retry; do not replay uncertain writes. Roll back a future
 opt-in by withholding trusted inputs and returning to the default manual path,
 without deleting state or restarting a task to bypass authorization. No live
 activation or deployment is authorized by this preparation work.
+
+
+### Pilot checklist (future authorization only)
+
+Before a pilot, verify the installed Coder skill includes `--receipt-v1`, rebuild
+the image under separate deployment authority, and verify installed code, distinct
+Automation/Coder identities, least-privilege grants, workflow and task pins.
+Select one separately approved LOW-risk task, prepare fresh private inputs and
+manifest, and confirm the manual fallback owner and rollback plan. On any missing
+evidence or uncertain effect, stop and reconcile the existing journals; withhold
+opt-in and use manual handoff. Do not delete state, auto-resume or merge. This
+checklist is preparation, not authority to deploy or activate the pilot.

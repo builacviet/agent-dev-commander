@@ -101,7 +101,7 @@ Task Risk LOW/MEDIUM/HIGH is independent of model/effort. Classify protected app
 
 ## 5. Execute the manual development loop
 
-This remains the current route. Merged [conditional Automation](../architecture.md#conditional-automation-and-manual-fallback) is disabled by default and cannot grant authority, independently verify Coder local checks, approve or merge.
+The default route remains manual. For a separately approved opt-in pilot, prepare and verify the per-invocation manifest and pins as described in the [dispatch guide](../guides/commander-dispatch.md#6-automation-preparation-and-manual-fallback); Automation routes CI after the Coder exits, with manual blocker fallback and no automatic resume or merge. Merged [conditional Automation](../architecture.md#conditional-automation-and-manual-fallback) is disabled by default and cannot grant authority, independently verify Coder local checks, approve or merge.
 
 1. TL plans and verifies approved task/preflight, assigns one isolated Coder task.
 2. Coder implements and verifies final candidate per its role; publishes only with explicit grant, one Draft PR with [handoff template](../templates/handoff.md).
