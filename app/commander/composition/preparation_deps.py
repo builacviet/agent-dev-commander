@@ -8,13 +8,13 @@ import time
 from commander.application.dispatch.evidence import ReadRefusal
 from commander.application.dispatch.preflight import (
     AssignmentPreflight,
-    AuthorizationEvidence,
-    VerifiedAssignment,
 )
 from commander.application.dispatch.preparation import (
     ApprovalSnapshot,
     PreparationSettings,
     PrepareDispatch,
+    RuntimeArtifacts,
+    bind_runtime,
 )
 from commander.infrastructure.ci_handoff.notion import ApprovedContractReader
 from commander.infrastructure.ci_handoff.transport import NotionReadClient
@@ -30,6 +30,7 @@ def preparation_dependencies(
     snapshot: ApprovalSnapshot,
     settings: PreparationSettings,
     *,
+    artifacts: RuntimeArtifacts,
     github,
     notion,
     exchange,
@@ -46,12 +47,7 @@ def preparation_dependencies(
         or type(settings) is not PreparationSettings
     ):
         raise ReadRefusal("Trusted snapshot and shared preparation settings required")
-    if type(snapshot.approved_assignment) is not VerifiedAssignment:
-        raise ReadRefusal("Independently approved assignment required")
-    approved = snapshot.approved_assignment
-    authorization = AuthorizationEvidence(
-        True, approved.binding, approved.session, approved.prior_invocation
-    )
+    authorization = bind_runtime(snapshot.approved_intent, artifacts)
     notion_client = NotionReadClient(
         notion,
         page=snapshot.page,

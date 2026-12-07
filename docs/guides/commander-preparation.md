@@ -9,6 +9,7 @@ from commander.composition.preparation_manifest import manifest_values
 operation = preparation_dependencies(
     snapshot,
     settings,
+    artifacts=trusted_generated_artifacts,
     github=authenticated_read_github,
     notion=authenticated_read_notion,
     exchange=exchange,
@@ -18,9 +19,11 @@ values = manifest_values(prepared)
 ```
 
 `ApprovalSnapshot` is trusted input from the approval authority. Its task, page,
-contract digest, BASE and `approved_assignment` must be independently approved;
-the latter is the existing `VerifiedAssignment` with exact assignment binding,
-prompt digest and, for resume, session/prior invocation. Nested Notion block IDs
+contract digest, BASE and `approved_intent` must be independently approved.
+The intent pins execution policy and, for resume, session/prior invocation.
+Trusted Commander orchestration supplies separate `RuntimeArtifacts` after
+approval: the resolved worktree and digest of the generated prompt. Never accept
+these artifacts from the Coder or derive them from an untrusted dispatch request. Nested Notion block IDs
 belong to `snapshot.approved_blocks`. Never build an expected approval from an
 unverified live response. Snapshot production is reserved for LEAN-03.
 
@@ -30,7 +33,7 @@ Existing credential ENV variables and PEM mounts remain unchanged. The factory
 accepts existing authenticated read identities; it does not authenticate
 Automation before dispatch or enable live Automation.
 
-Preparation builds internal `AuthorizationEvidence` from the approved assignment,
+Preparation builds internal `AuthorizationEvidence` from approved intent and trusted runtime artifacts,
 reuses `AssignmentPreflight` and its prompt/Git checks, then verifies the complete
 current Notion revision, Task ID, Owner Gate and eligible status. GitHub account,
 repository and workflow IDs are resolved by bounded GETs. The workflow blob is

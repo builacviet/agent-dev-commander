@@ -11,12 +11,90 @@ from commander.application.ci_handoff.evidence import EvidenceUnavailable
 from commander.application.ci_handoff.post_exit import HandoffPins, validate_pins
 from commander.application.dispatch.evidence import ReadRefusal
 from commander.application.dispatch.preflight import (
+    AssignmentBinding,
     AssignmentPreflight,
     AuthorizationEvidence,
     ResumeAssignment,
     StartAssignment,
     VerifiedAssignment,
 )
+
+
+@dataclass(frozen=True)
+class ApprovedIntent:
+    """Independently approved policy, without generated runtime artifacts."""
+
+    task: str
+    repository: str
+    base: str
+    branch: str
+    model: str
+    effort: str
+    network: str
+    reviewer: str
+    operation: str
+    session: str | None = None
+    prior_invocation: str | None = None
+
+    def matches(self, assignment: VerifiedAssignment) -> bool:
+        binding = assignment.binding
+        return self == ApprovedIntent(
+            binding.task,
+            binding.repository,
+            binding.base,
+            binding.branch,
+            binding.model,
+            binding.effort,
+            binding.network,
+            binding.reviewer,
+            binding.operation,
+            assignment.session,
+            assignment.prior_invocation,
+        )
+
+
+@dataclass(frozen=True)
+class RuntimeArtifacts:
+    """Exact artifacts produced by trusted Commander orchestration, not Coder."""
+
+    worktree: str
+    prompt_sha256: str
+
+
+def bind_runtime(
+    intent: ApprovedIntent, artifacts: RuntimeArtifacts
+) -> AuthorizationEvidence:
+    if (
+        type(intent) is not ApprovedIntent
+        or type(artifacts) is not RuntimeArtifacts
+        or type(artifacts.worktree) is not str
+        or not artifacts.worktree
+        or type(artifacts.prompt_sha256) is not str
+        or not re.fullmatch(r"[0-9a-f]{64}", artifacts.prompt_sha256)
+        or (
+            intent.operation == "start"
+            and (intent.session is not None or intent.prior_invocation is not None)
+        )
+    ):
+        raise ReadRefusal("Trusted intent and runtime artifacts required")
+    return AuthorizationEvidence(
+        True,
+        AssignmentBinding(
+            intent.task,
+            intent.repository,
+            intent.base,
+            intent.branch,
+            artifacts.worktree,
+            intent.model,
+            intent.effort,
+            intent.network,
+            intent.reviewer,
+            intent.operation,
+            artifacts.prompt_sha256,
+        ),
+        intent.session,
+        intent.prior_invocation,
+    )
 
 
 @dataclass(frozen=True)
@@ -27,7 +105,7 @@ class ApprovalSnapshot:
     page: str
     revision: str
     base: str
-    approved_assignment: VerifiedAssignment | None = None
+    approved_intent: ApprovedIntent | None = None
     approved_blocks: frozenset[str] = frozenset()
 
 
@@ -115,14 +193,14 @@ class PrepareDispatch:
         snapshot, settings = self.snapshot, self.settings
         if (
             type(snapshot) is not ApprovalSnapshot
-            or type(snapshot.approved_assignment) is not VerifiedAssignment
+            or type(snapshot.approved_intent) is not ApprovedIntent
             or type(settings) is not PreparationSettings
         ):
             raise ReadRefusal("Trusted approval and shared settings required")
         assignment = self.preflight.execute(request)
         if assignment.binding.repository != "builacviet/agent-dev-commander":
             raise ReadRefusal("Automation requires Commander repository")
-        if snapshot.approved_assignment != assignment:
+        if not snapshot.approved_intent.matches(assignment):
             raise ReadRefusal("Approval authorization does not match assignment")
         try:
             verify_approval(assignment, snapshot, self.approval)

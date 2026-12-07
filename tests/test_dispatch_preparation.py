@@ -9,7 +9,12 @@ from commander.application.dispatch.preflight import (
     AssignmentBinding,
     VerifiedAssignment,
 )
-from commander.application.dispatch.preparation import ApprovalSnapshot, verify_approval
+from commander.application.dispatch.preparation import (
+    ApprovalSnapshot,
+    ApprovedIntent,
+    RuntimeArtifacts,
+    verify_approval,
+)
 
 
 @pytest.fixture
@@ -162,12 +167,24 @@ def preparation(tmp_path, monkeypatch):
             "heading_2": {"rich_text": [{"plain_text": heading}]},
         }
     ]
+    intent = ApprovedIntent(
+        binding.task,
+        binding.repository,
+        binding.base,
+        binding.branch,
+        binding.model,
+        binding.effort,
+        binding.network,
+        binding.reviewer,
+        binding.operation,
+    )
+    artifacts = RuntimeArtifacts(binding.worktree, binding.prompt_sha256)
     snapshot = ApprovalSnapshot(
         binding.task,
         "42ff9201-4abd-81ad-bfc7-d974cdb1d518",
         contract_digest(blocks),
         binding.base,
-        VerifiedAssignment(binding),
+        intent,
     )
     settings = PreparationSettings(
         heading, "Status", 900, "11111111-1111-1111-1111-111111111111"
@@ -226,10 +243,11 @@ def preparation(tmp_path, monkeypatch):
     identity = SimpleNamespace(repository=binding.repository, headers=dict)
     notion = SimpleNamespace(headers=dict)
 
-    def factory(snap=snapshot, config=settings):
+    def factory(snap=snapshot, config=settings, runtime=artifacts):
         return preparation_deps.preparation_dependencies(
             snap,
             config,
+            artifacts=runtime,
             github=identity,
             notion=notion,
             exchange=exchange,
@@ -261,7 +279,7 @@ def test_callable_composition_prepares_without_manual_metadata_or_authorization_
     second = r.factory().execute(r.request)
     assert first == second
     assert first.authorization.approved is True
-    assert first.authorization.binding == r.snapshot.approved_assignment.binding
+    assert first.authorization.binding == r.binding
     assert first.assignment == VerifiedAssignment(r.binding)
     values = manifest_values(first)
     assert values["github_account_id"] == 1
@@ -295,7 +313,7 @@ def test_preparation_reuses_exact_assignment_authority(preparation, field, value
 def test_preparation_requires_trusted_approved_evidence(preparation, bad):
     r = preparation
     with pytest.raises(ReadRefusal):
-        r.factory(replace(r.snapshot, approved_assignment=bad)).execute(r.request)
+        r.factory(replace(r.snapshot, approved_intent=bad)).execute(r.request)
     assert r.calls == []
 
 
@@ -434,7 +452,12 @@ def test_resume_preparation_preserves_exact_session_and_prior_binding(preparatio
     approved = VerifiedAssignment(
         replace(r.binding, operation="resume"), session, "run-000001"
     )
-    snapshot = replace(r.snapshot, approved_assignment=approved)
+    snapshot = replace(
+        r.snapshot,
+        approved_intent=replace(
+            r.intent, operation="resume", session=session, prior_invocation="run-000001"
+        ),
+    )
     request = ResumeAssignment(**vars(r.request), session=session)
     r.git.dirty.return_value = True
     r.git.head.return_value = "b" * 40
@@ -480,10 +503,11 @@ def test_preparation_does_not_bypass_execution_duplicate_guards(preparation, res
         session = "11111111-1111-1111-1111-111111111111"
         snapshot = replace(
             snapshot,
-            approved_assignment=VerifiedAssignment(
-                replace(r.binding, operation="resume"),
-                session,
-                "run-000001",
+            approved_intent=replace(
+                r.intent,
+                operation="resume",
+                session=session,
+                prior_invocation="run-000001",
             ),
         )
         request = ResumeAssignment(**vars(request), session=session)
@@ -507,3 +531,16 @@ def test_preparation_does_not_bypass_execution_duplicate_guards(preparation, res
     store.create.assert_not_called()
     runner.run.assert_not_called()
     post_exit.execute.assert_not_called()
+
+
+def test_runtime_artifacts_generated_after_approval(preparation):
+    import hashlib
+
+    r = preparation
+    r.prompt.write_text("generated after approval")
+    runtime = replace(
+        r.artifacts, prompt_sha256=hashlib.sha256(r.prompt.read_bytes()).hexdigest()
+    )
+    result = r.factory(runtime=runtime).execute(r.request)
+    assert result.assignment.binding.prompt_sha256 == runtime.prompt_sha256
+    assert r.snapshot.approved_intent == r.intent
