@@ -50,7 +50,7 @@ Manual Coder may run authorized local checks in the isolated task worktree with 
 
 ## Coding rules (read on demand)
 
-The canonical technical rules are [architecture](docs/architecture.md) and [engineering standards](docs/conventions/engineering-standards.md). Mandatory reading is defined by your role; [INDEX](docs/INDEX.md) routes on-demand runbooks. Do not duplicate technical rules here. Preserve installed entrypoints/state compatibility; CI handoff polling is future work until separately approved and deployed.
+The canonical technical rules are [architecture](docs/architecture.md) and [engineering standards](docs/conventions/engineering-standards.md). Mandatory reading is defined by your role; [INDEX](docs/INDEX.md) routes on-demand runbooks. Do not duplicate technical rules here. Preserve installed entrypoints/state compatibility; CI handoff is merged offline and disabled in default dispatch wiring; [architecture](docs/architecture.md#conditional-automation-and-manual-fallback) defines its conditional authority, receipt trust and recovery boundaries. Manual handoff remains current; live activation requires separate approval and verified deployment.
 
 ## Finish and hand off
 

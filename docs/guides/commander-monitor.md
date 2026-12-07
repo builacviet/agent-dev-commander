@@ -8,8 +8,10 @@ container shutdown removes both processes. No new dependencies or database.
 For a standalone local run from the repository root, as the registry owner:
 
 ```sh
-python -m scripts.commander_monitor
+PYTHONPATH=app python -m scripts.commander_monitor
 ```
+
+The source file entrypoint also works as `python app/scripts/commander_monitor.py`. The image installs both launchers under `/opt/commander-monitor/scripts` and static assets under `/opt/commander-monitor/commander/interfaces/monitor/static`; installed module execution runs from `/opt/commander-monitor`.
 
 The standalone listener is IPv4 loopback only. Compose explicitly binds
 inside the container and publishes only host loopback port 8765. Use Docker
@@ -26,6 +28,10 @@ aggregated command output, exit codes, file changes when available and
 the final message. Command snapshots are grouped by item identity. New
 entries follow the bottom only if the operator was already there; switching
 runs or views follows the newest entries.
+
+The lifecycle panel displays **recorded local observation** from the invocation-bound `ci-handoff-observation.json`, including recorded CI outcome/handoff, timestamp and bound PR/HEAD when valid. It never fetches fresh GitHub/Notion state or establishes independent local PASS, TL acceptance or Owner merge. Without evidence those fields remain Unknown; required-job detail, last-poll time and CI wait duration are not inferred. Invalid, conflicting or superseded observations require reconciliation and cannot leave an older PASS as latest. An in-flight invocation takes precedence over recorded lifecycle evidence. Default dispatch does not inject Automation, so absence of an observation is expected; see [conditional Automation](../architecture.md#conditional-automation-and-manual-fallback). Monitor live verification remains pending independently of offline tests.
+
+History uses a temporary pool to read at most four records at a time, including queued work, then rechecks inventories. HTTP/application execution stays synchronous. This bounded read concurrency does not admit concurrent dispatches or write state.
 
 The latest 2 MiB of the event stream and up to 150 display entries are used;
 individual text fields are bounded (8,000 characters, commands 2,000).
