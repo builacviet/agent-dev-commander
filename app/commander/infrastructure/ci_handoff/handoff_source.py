@@ -10,6 +10,8 @@ self_review and ac_mapping ("declared_complete"), and limitations (a bounded
 list of short strings). No command output, secrets, independent PASS or TL
 acceptance. The comment's provider actor/association authenticate authorship,
 not command execution. Operator opt-in/pins are the authority, never this text.
+Well-formed receipts from earlier invocations of the same task/session may remain in the Conversation;
+they never authorize the current invocation or replace its required receipt.
 """
 
 import re
@@ -279,10 +281,7 @@ class AuthorizedHandoffSource:
                 set(receipt)
                 != set(expected)
                 | {"checks", "self_review", "ac_mapping", "limitations"}
-                or any(
-                    type(receipt.get(k)) is not type(v) or receipt.get(k) != v
-                    for k, v in expected.items()
-                )
+                or any(type(receipt.get(k)) is not type(v) for k, v in expected.items())
                 or receipt["checks"] != dict.fromkeys(REQUIRED_CHECKS, "declared_pass")
                 or receipt["self_review"] != "declared_complete"
                 or receipt["ac_mapping"] != "declared_complete"
@@ -294,8 +293,42 @@ class AuthorizedHandoffSource:
                     or re.search(r"[\x00-\x1f\x7f]", item)
                     for item in receipt["limitations"]
                 )
+                or not re.fullmatch(r"run-[0-9]{6}", receipt["invocation"])
+                or not re.fullmatch(r"[0-9a-f]{64}", receipt["revision"])
+                or any(
+                    receipt[k] != expected[k]
+                    for k in (
+                        "task",
+                        "repository",
+                        "branch",
+                        "session",
+                        "page",
+                        "pr",
+                        "version",
+                    )
+                )
             ):
                 raise EvidenceUnavailable("Incomplete or conflicting declaration")
+            # Validate historical bindings too. An older invocation is retained
+            # history, not authority for this round; current/future conflicts refuse.
+            validate_request(
+                HandoffRequest(
+                    Binding(
+                        receipt["task"],
+                        receipt["repository"],
+                        receipt["branch"],
+                        receipt["session"],
+                        receipt["invocation"],
+                    ),
+                    receipt["pr"],
+                    receipt["head"],
+                    receipt["approved_base"],
+                )
+            )
+            if receipt["invocation"] < request.binding.invocation:
+                continue
+            if any(receipt[k] != v for k, v in expected.items()):
+                raise EvidenceUnavailable("Receipt does not match current invocation")
             matches.append((comment["id"], body))
         if len(matches) != 1:
             raise EvidenceUnavailable("Exactly one current receipt required")

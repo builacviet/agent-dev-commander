@@ -53,6 +53,7 @@ services:
           create_host_path: false
 
       - ./credentials/github/github-app.pem:/run/secrets/github-app.pem:ro
+      - ./credentials/github/github-automation-app.pem:/run/secrets/github-automation-app.pem:ro
     
     security_opt:
       - no-new-privileges:true
