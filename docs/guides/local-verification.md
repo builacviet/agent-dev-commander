@@ -1,6 +1,30 @@
 # Local verification prerequisites
 
-**Scope:** optional repository-specific local verification using Commander-provisioned tools. The PostgreSQL 16 example below applies to manual DEVELOPMENT of Agent Workflow, not to Commander itself or every target repository. For Commander changes follow the [local engineering verification baseline](../conventions/engineering-standards.md#verification); for other repositories follow their approved verification contract. This image provides tools; it does not run the product, a test database service or an orchestration engine.
+**Scope:** Commander local checks and optional target-specific verification using Commander-provisioned tools. The PostgreSQL 16 example below applies to manual DEVELOPMENT of Agent Workflow, not to Commander itself or every target repository. For Commander changes follow the [local engineering verification baseline](../conventions/engineering-standards.md#verification); for other repositories follow their approved verification contract. This image provides tools; it does not run the product, a test database service or an orchestration engine.
+
+## Commander local checks
+
+From the assigned Commander source worktree, verify the actual interpreter and imports before running the approved final-candidate checks. The image provisions `/opt/commander-venv/bin/python`; use that tooling environment, without installing project dependencies into it. `pytest.ini` includes `app` and repository root. Architecture checks are included in full pytest.
+
+```sh
+python --version
+python -m ruff --version
+python -m pytest --version
+PYTHONPATH=app python -c 'import commander; print(commander.__file__)'
+python -m ruff check .
+python -m ruff format --check .
+python -m pytest -q --basetemp /tmp/commander-doc-02a-pytest
+bash -n app/entrypoint.sh
+python -m json.tool security/seccomp-default.json >/dev/null
+python -m json.tool security/seccomp-codex.json >/dev/null
+git diff --check
+```
+
+Replace the example `--basetemp` with a new task-owned disposable directory for each attempt, outside Git ancestors; pytest may clear that directory. Use synthetic fixtures only. Native sandbox restrictions and reviewer decisions still apply. For documentation tasks, also verify Markdown paths/anchors and source consistency, and audit the exact approved path envelope. Full checks remain required when the approved task calls for them.
+
+Docker context, Compose rendering and image smoke are credential-free hosted checks; do not run local Docker or the normal stack without separate authority. The synthetic Docker-context test is skipped locally unless explicitly enabled with an authorized engine. Record skips and other unavailable checks as NOT VERIFIED. Follow canonical [verification and CI provenance](../conventions/engineering-standards.md#verification) and [manual handoff](../roles/coder.md#finish-and-hand-off); a summary from the Coder skill does not supply per-job tested-merge proof. TL supplies evidence unavailable through authorized Coder tools.
+
+The remainder of this guide concerns optional Agent Workflow verification and does not add PostgreSQL checks to Commander tasks.
 
 ## Provisioning
 

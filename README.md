@@ -1,10 +1,14 @@
 # Agent Dev Commander
 
-Independent development environment for Tech Lead planning and Codex implementation. It is not the Agent Workflow product runtime. The current repository provides the container environment and an operator-driven DEVELOPMENT route through Desktop Commander Remote and Codex CLI. A real non-interactive resume through commit, push, Draft PR and hosted CI has been verified. A standalone automated scheduler, independent verification/custody and durable orchestration recovery remain unimplemented.
+Independent development environment for Tech Lead planning and Codex implementation. It is not the Agent Workflow product runtime. The current repository provides the container environment and an operator-driven DEVELOPMENT route through Desktop Commander Remote and Codex CLI. A real non-interactive resume through commit, push, Draft PR and hosted CI has been verified. Typed dispatch/monitor and offline CI handoff with durable observation/effect journals are merged. Automation is disabled in default dispatch wiring; live activation, credential isolation and an integrated pilot remain NOT VERIFIED. There is no active scheduler or independent local verification/custody.
 
 ## Project overview and development entry points
 
-Commander provides deterministic tooling for manual repository DEVELOPMENT: an operator-controlled execution environment, dispatch/resume/status, private invocation evidence and a read-only monitor. CI handoff automation is a separate future increment, not current behavior. Start with [AGENTS.md](AGENTS.md), select your role, then read the mandatory architecture and engineering standards. Use [INDEX](docs/INDEX.md) for task-specific runbooks.
+Commander provides deterministic tooling for manual repository DEVELOPMENT: an operator-controlled execution environment, dispatch/resume/status, private invocation evidence and a read-only monitor. The merged CI handoff implementation is conditional; use the current manual handoff. See [architecture](docs/architecture.md#conditional-automation-and-manual-fallback) for wiring, receipt trust and recovery boundaries. Start with [AGENTS.md](AGENTS.md), select your role, then read the mandatory architecture and engineering standards. Use [INDEX](docs/INDEX.md) for task-specific runbooks.
+
+## Source and installed runtime
+
+Runtime source lives in `app/commander/`, thin entrypoints in `app/scripts/`, and container startup in `app/entrypoint.sh`. The image installs the package/launchers under `/opt/commander-monitor` and startup at `/usr/local/bin/entrypoint.sh`. From source use `python app/scripts/codex_dispatch.py --help` or `PYTHONPATH=app python -m scripts.commander_monitor --help`; installed file/module entrypoints run from `/opt/commander-monitor`. `scripts/migrate_dispatch_state.py` remains a standalone Docker-host tool. Dockerfile selects runtime source; `.dockerignore` excludes private/non-runtime categories. See [architecture](docs/architecture.md#package-structure) and [local verification](docs/guides/local-verification.md).
 
 ## Current environment
 
@@ -34,9 +38,9 @@ CI runs shell/JSON and synthetic Compose checks, plus a credential-free image sm
 
 For Agent Workflow tests that read synthetic secret files, choose a pytest temporary base with no .git directory in any ancestor, or use the ordinary development container. The secret-file guard rejects paths beneath a Git checkout, including one exposed at `/tmp/.git`. Do not change the guard or sandbox permissions to accommodate fixtures.
 
-## Verified DEVELOPMENT route (2026-11-30)
+## DEVELOPMENT route evidence
 
-Follow [Commander dispatch](docs/guides/commander-dispatch.md). The existing GitHub Coder Skill succeeded first with interactive native approvals, then with the official Codex Auto-review reviewer in a separately authorized non-interactive resume (Agent Workflow [PR #193](https://github.com/builacviet/agent-workflow/pull/193), HEAD `74fce3058b5901c25ee2fc5486feb8804a0ec945`). Both hosted CI events passed and the Coder handoff completed. Commander [PR #7](https://github.com/builacviet/agent-dev-commander/pull/7) was closed without merge; the experimental snapshot/publisher design is not part of main. Reuse the existing skill. Auto-review evaluates requests, may deny them, and does not replace Owner task authority or prove production isolation.
+Follow [Commander dispatch](docs/guides/commander-dispatch.md). Historical Codex CLI 0.161.0 evidence: the existing GitHub Coder Skill succeeded first with interactive native approvals, then with the official Codex Auto-review reviewer in a separately authorized non-interactive resume (Agent Workflow [PR #193](https://github.com/builacviet/agent-workflow/pull/193), HEAD `74fce3058b5901c25ee2fc5486feb8804a0ec945`). Both hosted CI events passed and the Coder handoff completed. Commander [PR #7](https://github.com/builacviet/agent-dev-commander/pull/7) was closed without merge; the experimental snapshot/publisher design is not part of main. Codex CLI 0.174.0 evidence from Commander PRs #27–28 and subsequent task runs is described in the [dispatch runbook](docs/guides/commander-dispatch.md#3-native-approval-and-the-verified-publication-route). Reuse the existing skill. Auto-review evaluates requests, may deny them, and does not replace Owner task authority or prove production isolation.
 
 ## Rebuild an existing deployment after PR #6
 
