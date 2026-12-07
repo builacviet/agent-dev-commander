@@ -92,10 +92,17 @@ def test_compose_loads_automation_settings_from_env_files(tmp_path):
             f"Unexpected Compose environment value for {key}"
         )
 
+    # Verify the GitHub Automation App PEM is mounted read-only.
+    automation_mounts = [
+        mount for mount in service["volumes"] if "automation" in mount["target"].lower()
+    ]
+
+    assert len(automation_mounts) == 1
+    assert automation_mounts[0]["target"] == ("/run/secrets/github-automation-app.pem")
+    assert automation_mounts[0]["read_only"] is True
+    assert automation_mounts[0]["type"] == "bind"
+
     # Preserve existing container security requirements.
-    assert all(
-        "automation" not in mount["target"].lower() for mount in service["volumes"]
-    )
     assert service["cap_drop"] == ["ALL"]
     assert service.get("privileged", False) is False
     assert "no-new-privileges:true" in service["security_opt"]
