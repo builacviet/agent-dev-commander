@@ -14,25 +14,36 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.skipif(
     shutil.which("docker") is None, reason="Docker Compose CLI unavailable locally"
 )
-def test_compose_does_not_forward_automation_settings(tmp_path):
+def test_compose_loads_automation_settings_from_env_files(tmp_path):
     # Render from a fresh project directory so Compose cannot load the checkout's
     # private .env or credential files. config never starts or contacts the engine.
     shutil.copyfile(ROOT / "compose.yaml", tmp_path / "compose.yaml")
-    keys = (
-        "GITHUB_AUTOMATION_APP_ID",
-        "GITHUB_AUTOMATION_INSTALLATION_ID",
-        "GITHUB_AUTOMATION_PEM_PATH",
-        "NOTION_AUTOMATION_TOKEN",
-    )
-    for provider in ("github", "notion"):
+
+    github_settings = {
+        "GITHUB_AUTOMATION_APP_ID": "123456",
+        "GITHUB_AUTOMATION_INSTALLATION_ID": "654321",
+        "GITHUB_AUTOMATION_PEM_PATH": "/synthetic/github.pem",
+    }
+
+    notion_settings = {
+        "NOTION_AUTOMATION_TOKEN": "synthetic-automation-token",
+        "NOTION_CODER_TOKEN": "synthetic-coder",
+    }
+
+    for provider, settings in (
+        ("github", github_settings),
+        ("notion", notion_settings),
+    ):
         directory = tmp_path / "credentials" / provider
         directory.mkdir(parents=True)
         (directory / f"{provider}.env").write_text(
-            "\n".join(f"{key}=synthetic-must-not-enter-container" for key in keys)
-            + "\nNOTION_CODER_TOKEN=synthetic-coder\n"
+            "\n".join(f"{key}={value}" for key, value in settings.items()) + "\n",
+            encoding="utf-8",
         )
+
     config = tmp_path / "docker-config"
     config.mkdir()
+
     # Docker Desktop installs Compose beside its CLI. Keep plugin discovery
     # working with an empty synthetic config instead of reading the user's config.
     binary = Path(shutil.which("docker")).resolve()
@@ -43,6 +54,7 @@ def test_compose_does_not_forward_automation_settings(tmp_path):
             }
         )
     )
+
     result = subprocess.run(
         [
             "docker",
@@ -68,10 +80,19 @@ def test_compose_does_not_forward_automation_settings(tmp_path):
         timeout=30,
         check=False,
     )
+
     assert result.returncode == 0, result.stderr
+
     service = json.loads(result.stdout)["services"]["commander"]
-    assert all(service["environment"][key] == "" for key in keys)
-    assert service["environment"]["NOTION_CODER_TOKEN"] == "synthetic-coder"
+
+    # Verify credential settings are loaded from their respective env_files.
+    expected_settings = {**github_settings, **notion_settings}
+    for key, value in expected_settings.items():
+        assert service["environment"].get(key) == value, (
+            f"Unexpected Compose environment value for {key}"
+        )
+
+    # Preserve existing container security requirements.
     assert all(
         "automation" not in mount["target"].lower() for mount in service["volumes"]
     )

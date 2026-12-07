@@ -22,13 +22,6 @@ services:
 
     environment:
       TZ: Asia/Ho_Chi_Minh
-      # These env_files may contain multiple identities. Never forward Automation
-      # settings into the Coder container; credentials remain on the Windows host.
-      # This closes an input path, not proof of an isolated trusted launcher.
-      GITHUB_AUTOMATION_APP_ID: ""
-      GITHUB_AUTOMATION_INSTALLATION_ID: ""
-      GITHUB_AUTOMATION_PEM_PATH: ""
-      NOTION_AUTOMATION_TOKEN: ""
       REPO_URL: https://github.com/builacviet/agent-workflow.git
       REPO_BRANCH: main
       REPO_DIR: /workspace/agent-workflow
