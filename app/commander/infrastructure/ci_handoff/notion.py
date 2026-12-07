@@ -158,3 +158,22 @@ class NotionTaskReader:
             and headings.count(self.heading) == 1
             and contract_digest(blocks) == self.digest
         )
+
+
+class ApprovedContractReader:
+    """Compare a trusted snapshot with the complete current Notion contract."""
+
+    def __init__(self, client, *, heading, monotonic):
+        self.client = client
+        self.heading = heading
+        self.monotonic = monotonic
+
+    def current(self, task, page, revision):
+        reader = NotionTaskReader(
+            self.client,
+            page,
+            revision_heading=self.heading,
+            approved_digest=revision,
+            eligible_statuses=frozenset({"In Progress"}),
+        )
+        return reader.current(task, ReadBudget(15, self.monotonic))
