@@ -544,3 +544,42 @@ def test_runtime_artifacts_generated_after_approval(preparation):
     result = r.factory(runtime=runtime).execute(r.request)
     assert result.assignment.binding.prompt_sha256 == runtime.prompt_sha256
     assert r.snapshot.approved_intent == r.intent
+
+
+def test_one_command_wires_real_lean01_preparation(preparation, monkeypatch):
+    pytest.importorskip("fcntl", reason="Existing manifest wiring requires Linux")
+    from pathlib import Path
+
+    from commander.application.dispatch.one_command import (
+        MaterializedStart,
+        StartupSummary,
+    )
+    from commander.composition import one_command_deps as module
+
+    r = preparation
+    workspace, runner = Mock(), Mock()
+    workspace.create.return_value = MaterializedStart(
+        r.request, r.artifacts, "private-manifest"
+    )
+    runner.start.return_value = StartupSummary(r.intent.task, "starting")
+    monkeypatch.setattr(module, "GitStartWorkspace", lambda *args: workspace)
+    monkeypatch.setattr(module, "LegacyStartupLauncher", lambda *args: runner)
+    operation = module.one_command_dependencies(
+        r.snapshot,
+        r.settings,
+        checkout=Path("repo"),
+        worktree=Path(r.binding.worktree),
+        artifacts=Path("private"),
+        github=r.identity,
+        notion=r.notion,
+        exchange=r.exchange,
+    )
+    operation.publish_manifest = Mock()
+    assert operation.execute(r.snapshot, r.settings).status == "starting"
+    prepared = operation.publish_manifest.call_args.args[0]
+    assert prepared.assignment.binding == r.binding
+    assert prepared.pins.revision == r.snapshot.revision
+    assert prepared.metadata.workflow_blob == "d" * 40
+    runner.start.assert_called_once_with(
+        workspace.create.return_value, prepared.assignment
+    )
