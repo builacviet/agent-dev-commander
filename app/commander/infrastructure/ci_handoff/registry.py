@@ -5,6 +5,7 @@ Dependencies: CI evidence DTOs, CI read budget and standard library; no locks.
 
 import re
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from commander.application.ci_handoff.evidence import (
     HandoffRequest,
     State,
 )
+from commander.application.dispatch.execution import ExecutionResult
 from commander.application.dispatch.preflight import VerifiedAssignment
 from commander.infrastructure.ci_handoff import (
     ReadBudget,
@@ -140,3 +142,45 @@ class RegistryReader:
             after.get("dirty") is False,
             bool(runs) and runs[-1] == binding.invocation,
         )
+
+    def completed(
+        self, assignment: VerifiedAssignment, result: ExecutionResult
+    ) -> RegistryObservation:
+        """Discover session and HEAD from persisted invocation, never agent prose."""
+        path = Path(result.log_directory)
+        task = assignment.binding.task
+        if path.parent != self.root / task or not re.fullmatch(
+            r"run-[0-9]{6}", path.name
+        ):
+            raise EvidenceUnavailable("Invalid completed invocation path")
+        budget = ReadBudget(15, time.monotonic)
+        provisional = HandoffRequest(
+            Binding(
+                task,
+                assignment.binding.repository,
+                assignment.binding.branch,
+                assignment.session or "",
+                path.name,
+            ),
+            1,
+            assignment.binding.base,
+            assignment.binding.base,
+        )
+        self.verify_assignment(provisional, assignment, budget)
+        observed = self.read(provisional, budget)
+        if (
+            observed.binding.task != task
+            or observed.binding.repository != assignment.binding.repository
+            or observed.binding.branch != assignment.binding.branch
+            or observed.binding.invocation != path.name
+            or (
+                assignment.session is not None
+                and observed.binding.session != assignment.session
+            )
+            or observed.terminal != State.SUCCESS
+            or observed.exit_code != 0
+            or not observed.clean
+            or not observed.latest
+        ):
+            raise EvidenceUnavailable("Completed invocation is not eligible")
+        return observed

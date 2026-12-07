@@ -3,6 +3,9 @@ Responsibility: Construct offline-injected post-exit dependencies; default disab
 Dependencies: CI application contracts and existing CI infrastructure adapters.
 """
 
+import os
+import re
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,8 +20,10 @@ from commander.application.ci_handoff.post_exit import (
     PostExitHandoff,
     validate_pins,
 )
+from commander.application.dispatch.evidence import ReadRefusal
 from commander.application.dispatch.execution import ExecutionResult
 from commander.application.dispatch.preflight import VerifiedAssignment
+from commander.infrastructure.ci_handoff import decode_json, object_value
 from commander.infrastructure.ci_handoff.github import (
     GitHubEvidenceReader,
     IRunEventSource,
@@ -31,9 +36,12 @@ from commander.infrastructure.ci_handoff.handoff_source import (
     InvocationOptIn,
 )
 from commander.infrastructure.ci_handoff.identity import (
+    AutomationGitHubConfig,
     GitHubIdentity,
     NotionIdentity,
     PermissionProfile,
+    authenticate_github,
+    authenticate_notion,
 )
 from commander.infrastructure.ci_handoff.journal import (
     FileEffectScope,
@@ -49,10 +57,12 @@ from commander.infrastructure.ci_handoff.registry import RegistryReader
 from commander.infrastructure.ci_handoff.transport import (
     GitHubEffectClient,
     GitHubReadClient,
+    HttpsExchange,
     IHttpExchange,
     NotionEffectClient,
     NotionReadClient,
 )
+from commander.infrastructure.dispatch.execution import authority_record
 
 
 @dataclass(frozen=True)
@@ -157,7 +167,7 @@ class AuthorizedHandoffInputs:
     """Trusted explicit inputs; authentication belongs to the approved launcher.
 
     No env lookup, secret read, authentication or CLI activation. The launcher
-    must separately prove credential/authority isolation before live use.
+    must satisfy the separately approved pilot trust model before live use.
     Existing authenticate_github/authenticate_notion supply the provider inputs.
     """
 
@@ -267,3 +277,118 @@ class DeferredAuthorizedHandoff:
         if operation is not None:
             return operation.execute(assignment, result)
         return None
+
+
+def launcher(reference: str | None) -> DeferredAuthorizedHandoff | None:
+    """Snapshot explicit local operator authority before running Codex.
+
+    Same-UID pilot trusts the Coder; this is not an OS isolation boundary.
+    No provider access until a successful, locally verified invocation.
+    """
+    if reference is None:
+        return None
+    try:
+        path = Path(reference).absolute()
+        if path.resolve(strict=True) != path:
+            raise ValueError
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                raise ValueError
+            data = stream.read(65537)
+        if len(data) > 65536:
+            raise ValueError
+        manifest = object_value(decode_json(data))
+        if set(manifest) != {
+            "assignment",
+            "pins",
+            "github_account_id",
+            "github_repository_id",
+            "approved_blocks",
+            "trusted_log_hosts",
+        }:
+            raise ValueError
+        authority = object_value(manifest["assignment"])
+        pins = HandoffPins(**object_value(manifest["pins"]))
+        validate_pins(pins)
+        if pins.github_actor in (352479980, 356641672):
+            raise ValueError
+
+        def strings(key):
+            values = manifest[key]
+            if type(values) is not list or any(
+                type(v) is not str or not v for v in values
+            ):
+                raise ValueError
+            return frozenset(values)
+
+        blocks = strings("approved_blocks")
+        hosts = strings("trusted_log_hosts")
+        account_id = manifest["github_account_id"]
+        repository_id = manifest["github_repository_id"]
+        if any(type(v) is not int or v <= 0 for v in (account_id, repository_id)):
+            raise ValueError
+    except (OSError, ValueError, TypeError, EvidenceUnavailable):
+        raise ReadRefusal("Invalid explicit Automation authorization") from None
+
+    def inputs(assignment, result):
+        expected = authority_record(assignment)
+        if authority != expected or any(
+            type(authority[k]) is not type(v) for k, v in expected.items()
+        ):
+            raise EvidenceUnavailable("Automation authorization assignment mismatch")
+        root = Path.home() / ".local" / "state" / "commander-dispatch"
+        observation = RegistryReader(root).completed(assignment, result)
+        if not re.fullmatch(r"[0-9a-f]{40}", observation.head):
+            raise EvidenceUnavailable("Invalid completed HEAD")
+        try:
+            config = AutomationGitHubConfig(
+                int(os.environ["GITHUB_AUTOMATION_APP_ID"]),
+                int(os.environ["GITHUB_AUTOMATION_INSTALLATION_ID"]),
+                account_id,
+                "builacviet",
+                assignment.binding.repository,
+                repository_id,
+                "builacviet-wfc-automation",
+                pins.github_actor,
+                Path(os.environ["GITHUB_AUTOMATION_PEM_PATH"]),
+            )
+            token = os.environ["NOTION_AUTOMATION_TOKEN"]
+        except (KeyError, ValueError):
+            raise EvidenceUnavailable(
+                "Dedicated Automation configuration unavailable"
+            ) from None
+        exchange = HttpsExchange()
+        github = authenticate_github(
+            config, timeout=15, profile=PermissionProfile.EFFECT, exchange=exchange
+        )
+        notion = authenticate_notion(
+            token,
+            expected_bot_id=pins.notion_actor,
+            timeout=15,
+            exchange=exchange,
+            effect_page=pins.page,
+        )
+        return AuthorizedHandoffInputs(
+            root,
+            pins,
+            InvocationOptIn(
+                assignment,
+                observation.binding,
+                observation.head,
+                352479980,
+                "builacviet-wfc-coder[bot]",
+            ),
+            github,
+            notion,
+            exchange,
+            blocks,
+            hosts,
+        )
+
+    return DeferredAuthorizedHandoff(inputs)

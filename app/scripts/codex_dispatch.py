@@ -16,6 +16,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from commander.application.dispatch.evidence import ReadRefusal as Refusal
+from commander.composition.ci_handoff_deps import launcher
 from commander.composition.dispatch_deps import (
     execution_dependencies,
     status_dependencies,
@@ -45,6 +46,7 @@ def main() -> int:
                 "authorization",
             ):
                 p.add_argument("--" + flag, required=True)
+            p.add_argument("--automation-authorization")
             p.add_argument("--network", required=True, choices=("true", "false"))
         if name == "resume":
             p.add_argument("--session", required=True)
@@ -57,7 +59,7 @@ def main() -> int:
             use_case, legacy_records = status_dependencies()
             print(json.dumps(status_response(args.task, use_case, legacy_records)))
             return 0
-        start, resume = execution_dependencies()
+        start, resume = execution_dependencies(launcher(args.automation_authorization))
         use_case = start if args.command == "start" else resume
         result = use_case.execute(assignment_request(args))
         print(json.dumps(execution_response(result)))

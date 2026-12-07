@@ -55,39 +55,40 @@ On a status check, inspect the same session/event log, process and exit code, Gi
 
 Follow [Coder handoff](../roles/coder.md#finish-and-hand-off) and canonical [CI verification requirements](../conventions/engineering-standards.md#verification). Local verification precedes authorized Draft publication; complete exact HEAD/base/merge provenance gates readiness. Agent Workflow retains its separate policy. Record reviewer mode, actual approval outcome and manual intervention. No new grants or automatic dispatch follow from this runbook.
 
-The merged [post-exit handoff](../architecture.md#conditional-automation-and-manual-fallback) is conditional and disabled by default: the CLI does not inject it. A separately approved launcher must supply trusted opt-in, pinned identities and evidence; no environment flag or PR text activates it. Until live activation is separately approved and verified, complete the manual GitHub Conversation notice and Notion routing. Timeout, interruption or ambiguous effects require durable-state reconciliation; do not restart or auto-resume a task to obtain handoff success.
+The merged [post-exit handoff](../architecture.md#conditional-automation-and-manual-fallback) is conditional and disabled by default: the CLI injects it only with explicit operator opt-in. A separately approved launcher must supply trusted opt-in, pinned identities and evidence; no environment flag or PR text activates it. Until live activation is separately approved and verified, complete the manual GitHub Conversation notice and Notion routing. Timeout, interruption or ambiguous effects require durable-state reconciliation; do not restart or auto-resume a task to obtain handoff success.
 
 Incident: R2-CLEAN-07C3C6C, 2026-11-30 — initial process waited on stdin with no thread or source edits; closing stdin yielded actual startup events. [Task record](https://app.notion.com/p/422f92014abd81318ee8d69aa642a5b2).
 
 
 ## 6. Automation preparation and manual fallback
 
-Automation remains disabled in the default CLI. No environment setting, receipt,
-operator JSON file or successful Codex exit enables it. The existing injection
-seam is `execution_dependencies(post_exit=...)`, assembled with
-`authorized_post_exit_dependencies(...)`; it is for a separately verified trusted
-launcher. The deferred composition adapter can receive the trusted input factory
-after execution; it is not a live launcher. Reuse that engine rather than
-launching another Codex session.
+Automation remains disabled by default. For the separately approved trusted
+DEVELOPMENT pilot, the operator may pass `--automation-authorization PATH` on
+`start` or `resume` in addition to the ordinary dispatch authorization.
+No environment flag or receipt activates it. Use a fresh private regular JSON
+file (mode 0600, owned by the dispatcher user, no symlinks) for each invocation.
+The file contains exactly:
 
-A trusted launcher must bind explicit approval to the exact assignment, approved
-Notion revision and identities for each invocation. Obtain the resulting HEAD,
-session and invocation from protected execution metadata, then recheck the latest
-successful terminal event, zero exit, clean HEAD and current publication after
-execution locks have been released. A Coder-writable authorization record or
-registry cannot establish that trust. Missing or unverified isolation must stop
-before Automation authentication, credential reads or provider effects.
+- `assignment`: exact verified dispatch authority fields (including session and
+  prior_invocation for resume);
+- `pins`: page, revision (approved digest), revision_heading, status_property,
+  workflow_id, workflow_blob, github_actor, notion_actor;
+- `github_account_id`, `github_repository_id`: independently verified numeric IDs;
+- `approved_blocks`, `trusted_log_hosts`: independently verified string lists.
 
-The current image runs Dispatcher and Codex as the same `node` UID. It cannot
-provide this boundary without an additional approved execution/isolation design.
-PERF-05-GOLIVE-01 permits no new privilege, sudo, Docker socket, service or
-container. Consequently trusted-launcher activation and its credential/authority
-boundary are BLOCKED, not proven by offline tests. Keep dedicated Automation
-credentials in the existing Windows host `credentials/` directories. Compose loads the Automation settings from the shared env files and mounts the
-Automation PEM read-only. These settings are provisioning only: the mount and
-shared UID do not isolate credentials or establish launcher authority. Do not
-activate Automation in this configuration.
-Never use Coder, TL or Owner credentials as an Automation fallback.
+The launcher snapshots the manifest before Codex starts. After the execution
+locks are released it checks exact assignment, latest successful terminal
+event, zero exit, clean HEAD, and session/invocation from the registry; only then
+does it authenticate the dedicated Automation identities and invoke the existing
+engine. Missing, invalid or mismatched inputs fail closed for Automation.
+The completed dispatch response is preserved.
+
+Compose provisions dedicated Automation ENV/PEM from the existing host
+credentials directory. The approved r2 development trust model accepts the
+shared node UID: Coder can access those credentials and registry; this is NOT
+OS-enforced credential or authority isolation. Never use this as a production
+security boundary or substitute another identity. Do not activate the pilot
+until the separate Owner gate, verified pins/grants and receipt producer sync.
 
 Receipt v1 remains an authenticated declaration, not independent local PASS or
 TL acceptance. Exactly one current receipt is required. Well-formed receipts
@@ -99,7 +100,7 @@ needs fresh invocation authorization and a receipt bound to its current HEAD.
 Producer/role/installed-skill synchronization remains pending in a separate
 increment; this guide does not amend their governing instructions.
 
-Until the boundary and separately approved pilot are verified, use the current
+Until the separately approved pilot is verified, use the current
 manual Coder verification, Draft PR, exact HEAD/base/merge CI evidence, GitHub
 Conversation notice and Notion routing. Independent TL reviews; Owner alone
 merges. On pending, timeout, interruption or partial effects, preserve journals
