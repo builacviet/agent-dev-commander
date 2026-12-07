@@ -58,6 +58,54 @@ records. The dashboard has no multi-user authentication and is not a
 production service. Its environment is stripped at startup, but same-user
 credential mounts are not an isolation boundary.
 
+## Troubleshooting CSP/SRI errors on Windows
+
+If the browser reports that `/monitor.js` failed its integrity check or was
+blocked by Content Security Policy, check the checked-out bytes before
+changing browser settings. The HTML pins an SRI SHA-256 for `monitor.js`,
+while the server computes its CSP hash from the JavaScript bytes it reads. A
+Windows checkout that converts the script from LF to CRLF changes those bytes,
+so the pinned SRI value no longer matches. Browser caching can keep an older
+response or page in use, but it does not fix a mismatch in the current files.
+
+From the repository root in PowerShell, normalize only the monitor script to
+UTF-8 without a byte-order mark and LF line endings:
+
+```powershell
+$path = 'app/commander/interfaces/monitor/static/monitor.js'
+$fullPath = (Resolve-Path $path).Path
+$text = [System.IO.File]::ReadAllText($fullPath)
+$lfText = $text -replace "`r`n|`r|`n", "`n"
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[System.IO.File]::WriteAllText($fullPath, $lfText, $utf8NoBom)
+git ls-files --eol -- $path
+```
+
+In the `git ls-files --eol` output, confirm the script is reported as
+`i/lf` (index) and `w/lf` (working tree). If it still shows `w/crlf`, repeat
+the normalization and check again. The repository version is authoritative;
+do not edit the CSP policy or pinned SRI value to accommodate converted line
+endings.
+
+When the working-tree file is LF but the running monitor still reports the
+error, rebuild and recreate the Commander service so it serves the corrected
+asset, then refresh the page:
+
+```powershell
+docker compose build commander
+docker compose up -d --no-deps --force-recreate commander
+curl.exe --fail http://127.0.0.1:8765/
+```
+
+Recreation restarts the service. Follow the repository's approved host
+procedure and preserve the existing workspace, Codex, Remote pairing and
+dispatch-state volumes; never reset or delete them to clear an asset error.
+After the response succeeds, hard-refresh the monitor page (Ctrl+F5) and
+inspect the browser console again. If the reported hashes still disagree,
+record the exact error and stop for reconciliation rather than weakening
+CSP/SRI. No commit is needed when normalization leaves the tracked content
+unchanged.
+
 ## First deployment: preserve existing registry
 
 The external named volume `agent-dev-commander-dispatch-state` mounts at the
