@@ -150,3 +150,35 @@ def test_prepare_manifest_rejects_bad_pins(integrated, manifest, tmp_path):
     with pytest.raises(ReadRefusal):
         module.prepare_manifest(assignment, str(manifest), str(output))
     assert not output.exists()
+
+
+def test_unsupported_repository_refuses_before_execution_and_preparation(
+    integrated, manifest, tmp_path
+):
+    from dataclasses import replace
+
+    from commander.application.dispatch.execution import StartUseCase
+    from commander.application.dispatch.preflight import StartAssignment
+
+    assignment = replace(
+        integrated.assignment,
+        binding=replace(
+            integrated.assignment.binding, repository="builacviet/agent-workflow"
+        ),
+    )
+    data = json.loads(manifest.read_text())
+    data["assignment"] = authority_record(assignment)
+    manifest.write_text(json.dumps(data))
+    hook = module.launcher(str(manifest))
+    preflight = Mock()
+    preflight.execute.return_value = assignment
+    scope = Mock()
+    with pytest.raises(ReadRefusal, match="requires Commander repository"):
+        StartUseCase(preflight, scope, hook).execute(StartAssignment(*(["x"] * 10)))
+    scope.acquire.assert_not_called()
+    data.pop("assignment")
+    manifest.write_text(json.dumps(data))
+    output = tmp_path / "prepared.json"
+    with pytest.raises(ReadRefusal, match="requires Commander repository"):
+        module.prepare_manifest(assignment, str(manifest), str(output))
+    assert not output.exists()

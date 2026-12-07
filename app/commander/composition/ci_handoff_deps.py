@@ -346,6 +346,8 @@ def launcher(reference: str | None) -> DeferredAuthorizedHandoff | None:
         raise ReadRefusal("Invalid explicit Automation authorization") from None
 
     def validate_assignment(assignment):
+        if assignment.binding.repository != "builacviet/agent-dev-commander":
+            raise ReadRefusal("Automation requires Commander repository")
         expected = authority_record(assignment)
         if authority != expected or any(
             type(authority[k]) is not type(v) for k, v in expected.items()
@@ -412,6 +414,8 @@ def prepare_manifest(
     assignment: VerifiedAssignment, inputs_path: str, destination: str
 ):
     """Prepare a fresh private manifest from preflight and independently pinned inputs."""
+    if assignment.binding.repository != "builacviet/agent-dev-commander":
+        raise ReadRefusal("Automation requires Commander repository")
     try:
         source = Path(inputs_path).absolute()
         target = Path(destination).absolute()

@@ -430,3 +430,34 @@ def test_opt_in_validation_refuses_before_scope_or_process(lifecycle):
 
     store.create.assert_not_called()
     runner.run.assert_not_called()
+
+
+def test_opt_in_effective_prompt_is_recorded_and_sent(lifecycle, tmp_path):
+    import json
+
+    from commander.application.dispatch.execution import ReceiptContextPins
+
+    _, preflight, scope, store, runner, request, verified = lifecycle
+    actual = adapter.FileInvocationStore(tmp_path, tmp_path)
+    actual.run = tmp_path / "run-000001"
+    actual.run.mkdir()
+    pins = ReceiptContextPins("page", "revision")
+    store.receipt_prompt.side_effect = actual.receipt_prompt
+
+    class Hook:
+        def prepare_dispatch(self, assignment):
+            assert assignment == verified
+            return pins
+
+        def execute(self, assignment, result):
+            pass
+
+    StartUseCase(preflight, scope, Hook()).execute(request)
+    recorded = json.loads((actual.run / "effective-prompt.json").read_text())
+    effective = runner.run.call_args.args[1]
+    assert recorded["prompt"] == effective
+    assert recorded["sha256"] == hashlib.sha256(effective.encode()).hexdigest()
+    assert effective.startswith("prompt\n")
+    assert "receipt-context" in effective
+    assert verified.binding.prompt_sha256 == hashlib.sha256(b"prompt").hexdigest()
+    store.create.assert_called_once_with(verified, "prompt", "codex-cli 0.174.0")
