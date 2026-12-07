@@ -448,6 +448,30 @@ def prepare_manifest(
             "trusted_log_hosts",
         }:
             raise ValueError
+        write_manifest(assignment, values, destination)
+    except (OSError, ValueError, TypeError, EvidenceUnavailable):
+        raise ReadRefusal("Cannot prepare explicit Automation authorization") from None
+
+
+def write_manifest(assignment: VerifiedAssignment, values: dict, destination: str):
+    """Shared exclusive private publication, always validated by the existing launcher."""
+    if assignment.binding.repository != "builacviet/agent-dev-commander":
+        raise ReadRefusal("Automation requires Commander repository")
+    try:
+        target = Path(destination).absolute()
+        if target.parent.resolve(strict=True) != target.parent:
+            raise ValueError
+        worktree = Path(assignment.binding.worktree).resolve(strict=True)
+        if target == worktree or worktree in target.parents:
+            raise ValueError
+        if type(values) is not dict or set(values) != {
+            "pins",
+            "github_account_id",
+            "github_repository_id",
+            "approved_blocks",
+            "trusted_log_hosts",
+        }:
+            raise ValueError
         manifest = {"assignment": authority_record(assignment), **values}
         fd = os.open(
             target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
