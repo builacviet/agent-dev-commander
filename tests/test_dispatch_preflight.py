@@ -8,10 +8,10 @@ from commander.application.dispatch.preflight import (
     AuthorizationEvidence,
     ResumeAssignment,
     StartAssignment,
+    VerifiedAssignment,
     WorktreeRegistration,
 )
 from commander.infrastructure.dispatch.assignment_reader import FileAuthorizationReader
-from commander.interfaces.cli.assignment import assignment_response
 
 BASE = "a" * 40
 SESSION = "11111111-1111-1111-1111-111111111111"
@@ -72,7 +72,7 @@ class Evidence:
         return read
 
 
-def test_start_order_and_legacy_serialization():
+def test_start_order_and_verified_binding():
     evidence = Evidence()
     result = AssignmentPreflight(evidence, evidence).execute(REQUEST)
     assert evidence.calls == [
@@ -87,21 +87,7 @@ def test_start_order_and_legacy_serialization():
         "read",
         "prompt_digest",
     ]
-    work, authority = assignment_response(result)
-    assert str(work) == "/resolved"
-    assert authority == {
-        "task": "TASK",
-        "repository": "test/repo",
-        "base": BASE,
-        "branch": "codex/task",
-        "worktree": "/resolved",
-        "model": "model",
-        "effort": "medium",
-        "network": "false",
-        "reviewer": "auto_review",
-        "operation": "start",
-        "prompt_sha256": "digest",
-    }
+    assert result == VerifiedAssignment(BINDING)
 
 
 def test_resume_skips_start_only_checks_and_preserves_prior_binding():
@@ -114,9 +100,9 @@ def test_resume_skips_start_only_checks_and_preserves_prior_binding():
     )
     request = ResumeAssignment(**REQUEST.__dict__, session=SESSION)
     result = AssignmentPreflight(evidence, evidence).execute(request)
-    _, authority = assignment_response(result)
-    assert authority["session"] == SESSION
-    assert authority["prior_invocation"] == "run-000123"
+    assert result == VerifiedAssignment(
+        replace(BINDING, operation="resume"), SESSION, "run-000123"
+    )
     assert "dirty" not in evidence.calls and "head" not in evidence.calls
 
 

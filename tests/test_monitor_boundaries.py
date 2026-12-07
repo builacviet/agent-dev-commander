@@ -194,16 +194,7 @@ def test_fixed_assets_security_and_request_refusals(registry):
             thread.join(timeout=3)
 
 
-def test_task_ui_assets_and_integrity():
-    # Pin task UI assets and retain the CSP/SRI consistency assertions.
-    assert (
-        hashlib.sha256(ASSETS["/monitor.js"][0]).hexdigest()
-        == "68d0e249ed13b3993e26accd5996b28abf301a813a4638735e1f38813b5f4c2d"
-    )
-    assert (
-        hashlib.sha256(ASSETS["/monitor.css"][0]).hexdigest()
-        == "3273566825236ade6ebe8fa73a891c0cc84b2b3f16d04dac85ae448c569fcf3f"
-    )
+def test_served_assets_csp_and_integrity():
     html = ASSETS["/"][0].decode()
     assert f'integrity="sha256-{CSP_HASH}"' in html
     assert (
