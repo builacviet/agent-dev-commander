@@ -526,6 +526,19 @@ def test_real_execution_scope_composed_post_exit_after_both_locks(
         configure(r)
         assert "merged" not in r.list_pr
         assert r.list_pr is not r.s.pr
+        if resume:
+            # Real correction rounds retain their earlier authenticated receipts.
+            previous = {**r.receipt, "invocation": "run-000001", "head": "e" * 40}
+            r.comments["github"].insert(
+                0,
+                {
+                    **r.comment,
+                    "id": 49,
+                    "body": "```commander-handoff-receipt-v1\n"
+                    + json.dumps(previous)
+                    + "\n```",
+                },
+            )
     if failed:
         r.s.run["conclusion"] = r.s.jobs[0]["conclusion"] = "failure"
     monkeypatch.setattr(dispatch, "state_root", lambda _: r.s.tmp_path)

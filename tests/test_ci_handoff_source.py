@@ -545,3 +545,84 @@ def test_independent_success_enum_cannot_stand_in_for_declaration(concrete):
         ).outcome
         is Outcome.RECONCILE
     )
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_correction_round_retains_earlier_receipts(concrete, changed):
+    r = concrete
+    previous = copy.deepcopy(r.comment)
+    previous["id"] = 49
+    if changed:
+        older = {**r.receipt, "head": "e" * 40, "revision": "f" * 64}
+        previous["body"] = f"```{RECEIPT}\n{json.dumps(older)}\n```"
+    r.comments["github"].insert(0, previous)
+    # An authorized correction stays in the same session, but advances invocation.
+    current = replace(r.s.binding, invocation="run-000002")
+    r.s.run_dir = r.s.run_dir.rename(r.s.run_dir.with_name(current.invocation))
+    path = r.s.run_dir / "invocation.json"
+    metadata = json.loads(path.read_text())
+    metadata.update(
+        operation="resume",
+        session=current.session,
+        prior_invocation="run-000001",
+        invocation=current.invocation,
+    )
+    path.write_text(json.dumps(metadata))
+    r.assignment = replace(
+        r.assignment,
+        binding=replace(r.assignment.binding, operation="resume"),
+        session=current.session,
+        prior_invocation="run-000001",
+    )
+    r.result = replace(r.result, log_directory=str(r.s.run_dir))
+    r.s.binding = current
+    r.s.request = replace(r.s.request, binding=current)
+    r.receipt["invocation"] = current.invocation
+    update_receipt(r)
+    r.concrete_inputs = replace(
+        r.concrete_inputs,
+        opt_in=replace(
+            r.concrete_inputs.opt_in, assignment=r.assignment, binding=current
+        ),
+    )
+    r.operation = compose(r)
+    assert observe(r).observation.decision.outcome is Outcome.PASS
+    assert len(r.writes) == 4
+    before = list(r.writes)
+    r.operation = compose(r)
+    assert observe(r).observation.handoff.event is not None
+    assert r.writes == before
+
+
+@pytest.mark.parametrize(
+    "damage", ["stale_only", "future", "current_conflict", "malformed_history"]
+)
+def test_historical_receipt_never_substitutes_for_current(concrete, damage):
+    r = concrete
+    other = copy.deepcopy(r.comment)
+    other["id"] = 49
+    receipt = copy.deepcopy(r.receipt)
+    if damage == "stale_only":
+        # No current receipt, even if an older valid declaration exists.
+        r.operation.candidates.opt_in = replace(
+            r.concrete_inputs.opt_in,
+            binding=replace(r.s.binding, invocation="run-000002"),
+        )
+        r.comments["github"].clear()
+    elif damage == "future":
+        receipt["invocation"] = "run-000002"
+    elif damage == "current_conflict":
+        receipt["head"] = "e" * 40
+    else:
+        receipt["invocation"] = "run-000000"
+        receipt["checks"].pop("pytest")
+    other["body"] = f"```{RECEIPT}\n{json.dumps(receipt)}\n```"
+    r.comments["github"].append(other)
+    request = r.s.request
+    if damage == "stale_only":
+        request = replace(
+            request, binding=replace(request.binding, invocation="run-000002")
+        )
+    with pytest.raises(EvidenceUnavailable):
+        r.operation.candidates._receipt(request, ReadBudget(15, r.s.clock.now))
+    assert not r.writes

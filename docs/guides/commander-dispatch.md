@@ -58,3 +58,50 @@ Follow [Coder handoff](../roles/coder.md#finish-and-hand-off) and canonical [CI 
 The merged [post-exit handoff](../architecture.md#conditional-automation-and-manual-fallback) is conditional and disabled by default: the CLI does not inject it. A separately approved launcher must supply trusted opt-in, pinned identities and evidence; no environment flag or PR text activates it. Until live activation is separately approved and verified, complete the manual GitHub Conversation notice and Notion routing. Timeout, interruption or ambiguous effects require durable-state reconciliation; do not restart or auto-resume a task to obtain handoff success.
 
 Incident: R2-CLEAN-07C3C6C, 2026-11-30 — initial process waited on stdin with no thread or source edits; closing stdin yielded actual startup events. [Task record](https://app.notion.com/p/422f92014abd81318ee8d69aa642a5b2).
+
+
+## 6. Automation preparation and manual fallback
+
+Automation remains disabled in the default CLI. No environment setting, receipt,
+operator JSON file or successful Codex exit enables it. The existing injection
+seam is `execution_dependencies(post_exit=...)`, assembled with
+`authorized_post_exit_dependencies(...)`; it is for a separately verified trusted
+launcher. Reuse that engine rather than launching another Codex session.
+
+A trusted launcher must bind explicit approval to the exact assignment, approved
+Notion revision and identities for each invocation. Obtain the resulting HEAD,
+session and invocation from protected execution metadata, then recheck the latest
+successful terminal event, zero exit, clean HEAD and current publication after
+execution locks have been released. A Coder-writable authorization record or
+registry cannot establish that trust. Missing or unverified isolation must stop
+before Automation authentication, credential reads or provider effects.
+
+The current image runs Dispatcher and Codex as the same `node` UID. It cannot
+provide this boundary without an additional approved execution/isolation design.
+PERF-05-GOLIVE-01 permits no new privilege, sudo, Docker socket, service or
+container. Consequently trusted-launcher activation and its credential/authority
+boundary are BLOCKED, not proven by offline tests. Keep dedicated Automation
+credentials in the existing Windows host `credentials/` directories. Compose
+explicitly blanks the four Automation settings from shared env files and does
+not mount an Automation PEM. This prevents those configured inputs entering the
+Coder container; it does not prove a complete host/container isolation boundary.
+Never use Coder, TL or Owner credentials as an Automation fallback.
+
+Receipt v1 remains an authenticated declaration, not independent local PASS or
+TL acceptance. Exactly one current receipt is required. Well-formed receipts
+from earlier invocations of the same task, branch, PR and session may remain in
+the Conversation, including their previous HEAD/revision. They cannot substitute
+for the current receipt. Current duplicates/conflicts, future invocations,
+malformed receipts and mismatched actors/bindings refuse handoff. Each correction
+needs fresh invocation authorization and a receipt bound to its current HEAD.
+Producer/role/installed-skill synchronization remains pending in a separate
+increment; this guide does not amend their governing instructions.
+
+Until the boundary and separately approved pilot are verified, use the current
+manual Coder verification, Draft PR, exact HEAD/base/merge CI evidence, GitHub
+Conversation notice and Notion routing. Independent TL reviews; Owner alone
+merges. On pending, timeout, interruption or partial effects, preserve journals
+and reconcile before retry; do not replay uncertain writes. Roll back a future
+opt-in by withholding trusted inputs and returning to the default manual path,
+without deleting state or restarting a task to bypass authorization. No live
+activation or deployment is authorized by this preparation work.
