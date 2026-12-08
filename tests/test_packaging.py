@@ -8,7 +8,9 @@ import pytest
 from packaging_fixture import PROBE_FILES, ROOT, prepare, runtime_files
 
 
-@pytest.mark.parametrize("launcher", ("codex_dispatch", "commander_monitor"))
+@pytest.mark.parametrize(
+    "launcher", ("codex_dispatch", "commander_monitor", "one_command_dispatch")
+)
 @pytest.mark.parametrize("module", (False, True))
 def test_source_launchers(launcher, module, tmp_path):
     args = (
@@ -36,7 +38,7 @@ def test_runtime_copy_boundary():
     ]
     assert copies == [
         "COPY app/commander/ /opt/commander-monitor/commander/",
-        "COPY app/scripts/commander_monitor.py app/scripts/codex_dispatch.py /opt/commander-monitor/scripts/",
+        "COPY app/scripts/commander_monitor.py app/scripts/codex_dispatch.py app/scripts/one_command_dispatch.py /opt/commander-monitor/scripts/",
         "COPY app/entrypoint.sh /usr/local/bin/entrypoint.sh",
     ]
     assert not any(
