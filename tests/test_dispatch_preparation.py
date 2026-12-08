@@ -555,6 +555,8 @@ def test_one_command_wires_real_lean01_preparation(preparation, monkeypatch):
         StartupSummary,
     )
     from commander.composition import one_command_deps as module
+    from commander.composition.preparation_deps import preparation_dependencies
+    from scripts.one_command_dispatch import publish_manifest
 
     r = preparation
     workspace, runner = Mock(), Mock()
@@ -573,6 +575,8 @@ def test_one_command_wires_real_lean01_preparation(preparation, monkeypatch):
         github=r.identity,
         notion=r.notion,
         exchange=r.exchange,
+        preparation_factory=preparation_dependencies,
+        publish_manifest=publish_manifest,
     )
     operation.publish_manifest = Mock()
     assert operation.execute(r.snapshot, r.settings).status == "starting"

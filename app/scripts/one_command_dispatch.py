@@ -20,6 +20,14 @@ from commander.composition.one_command_deps import (
     one_command_dependencies,
     operator_inputs,
 )
+from commander.composition.preparation_deps import preparation_dependencies
+from commander.composition.preparation_manifest import manifest_values
+
+
+def publish_manifest(prepared, destination):
+    from commander.composition.ci_handoff_deps import write_manifest
+
+    write_manifest(prepared.assignment, manifest_values(prepared), destination)
 
 
 def main(argv=None):
@@ -46,6 +54,8 @@ def main(argv=None):
                 github=github,
                 notion=notion,
                 exchange=exchange,
+                preparation_factory=preparation_dependencies,
+                publish_manifest=publish_manifest,
             )
             summary = operation.execute(snapshot, settings)
     except (ReadRefusal, EvidenceUnavailable, OSError, ValueError, TypeError, KeyError):

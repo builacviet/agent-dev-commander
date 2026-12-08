@@ -13,8 +13,6 @@ from commander.application.dispatch.preparation import (
     ApprovalSnapshot,
     PreparationSettings,
 )
-from commander.composition.preparation_deps import preparation_dependencies
-from commander.composition.preparation_manifest import manifest_values
 from commander.infrastructure.ci_handoff.identity import (
     AutomationGitHubConfig,
     authenticate_github,
@@ -42,8 +40,9 @@ def one_command_dependencies(
     github,
     notion,
     exchange,
+    preparation_factory,
+    publish_manifest,
 ):
-    from commander.composition.ci_handoff_deps import write_manifest
 
     approval = ApprovedContractReader(
         NotionReadClient(
@@ -58,7 +57,7 @@ def one_command_dependencies(
     )
 
     def prepare(snapshot, settings, artifacts):
-        return preparation_dependencies(
+        return preparation_factory(
             snapshot,
             settings,
             artifacts=artifacts,
@@ -67,14 +66,11 @@ def one_command_dependencies(
             exchange=exchange,
         )
 
-    def publish(prepared, destination):
-        write_manifest(prepared.assignment, manifest_values(prepared), destination)
-
     return OneCommandDispatch(
         approval,
         GitStartWorkspace(checkout, worktree, artifacts),
         prepare,
-        publish,
+        publish_manifest,
         LegacyStartupLauncher(
             Path(__file__).resolve().parents[2] / "scripts/codex_dispatch.py",
             Path.home() / ".local/state/commander-dispatch",

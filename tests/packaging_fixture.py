@@ -61,6 +61,7 @@ def runtime_files():
         *(ROOT / "app/commander/interfaces/monitor/static").glob("*.*"),
         ROOT / "app/scripts/codex_dispatch.py",
         ROOT / "app/scripts/commander_monitor.py",
+        ROOT / "app/scripts/one_command_dispatch.py",
         ROOT / "app/entrypoint.sh",
     ]
 
